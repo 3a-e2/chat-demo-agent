@@ -5,9 +5,10 @@ import {
   IconPaperclipOutline16,
   IconSendOutline16,
   IconStopFill16,
+  IconTerminalOutline16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { setSearch, setThinking, useSettings } from '../../services/settings.js'
+import { setAgent, setSearch, useSettings, type ThinkingLevel } from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -31,8 +32,17 @@ import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { VoiceButton } from './VoiceButton.js'
 import { Spectrum } from './Spectrum.js'
-import { useTranslate } from '../../i18n/index.js'
+import { ThinkingPicker } from './ThinkingPicker.js'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
+
+const THINKING_LABELS: Record<ThinkingLevel, TranslationKey> = {
+  off: 'thinkingOff',
+  low: 'thinkingLow',
+  medium: 'thinkingMedium',
+  high: 'thinkingHigh',
+  max: 'thinkingMax',
+}
 
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
@@ -49,7 +59,10 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const streaming = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
-  const thinking = useSettings((state) => state.thinking)
+  const thinkingLevel = useSettings((state) => state.thinkingLevel)
+  const thinking = thinkingLevel !== 'off'
+  const thinkingLabel = t(THINKING_LABELS[thinkingLevel])
+  const agent = useSettings((state) => state.agent)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
@@ -200,18 +213,37 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         </div>
       </div>
       <div className={styles.functionRow}>
-        {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
+        {/* 思考强度循环切换 / 终端执行 / 智能搜索，tooltip 在按钮上方 */}
         <div ref={togglesRef} className={styles.toggles}>
-          <Tooltip content={t('deactivatedThinkTooltip')}>
+          <ThinkingPicker level={thinkingLevel}>
+            {({ open, toggle }) => (
+              <button
+                type="button"
+                className={clsx(styles.toggle, thinking && styles.selected)}
+                aria-label={`${t('thinkingSwitch')}：${thinkingLabel}`}
+                aria-pressed={thinking}
+                aria-haspopup="dialog"
+                aria-expanded={open}
+                title={t('thinkingLevelTooltip')}
+                onClick={toggle}
+              >
+                <IconThinkOutline14 />
+                <span className={styles.toggleLabel}>
+                  {thinking ? thinkingLabel : t('thinkingSwitch')}
+                </span>
+              </button>
+            )}
+          </ThinkingPicker>
+          <Tooltip content={t('agentSwitchTooltip')}>
             <button
               type="button"
-              className={clsx(styles.toggle, thinking && styles.selected)}
-              aria-label={t('thinkingSwitch')}
-              aria-pressed={thinking}
-              onClick={() => setThinking(!thinking)}
+              className={clsx(styles.toggle, agent && styles.selected)}
+              aria-label={t('agentSwitch')}
+              aria-pressed={agent}
+              onClick={() => setAgent(!agent)}
             >
-              <IconThinkOutline14 />
-              <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
+              <IconTerminalOutline16 />
+              <span className={styles.toggleLabel}>{t('agentSwitch')}</span>
             </button>
           </Tooltip>
           <Tooltip content={t('deactivatedSearchTooltip')}>

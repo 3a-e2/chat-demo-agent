@@ -1,16 +1,24 @@
 import clsx from 'clsx'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconPanelLeftOutline16, IconSettingsOutline16, NewChatIcon } from '../base/icons.js'
+import {
+  IconDownloadOutline16,
+  IconPanelLeftOutline16,
+  IconSettingsOutline16,
+  IconTerminalOutline16,
+  NewChatIcon,
+} from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
+import { exportAllChats } from '../../services/chat/export.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
+import { hasNativeTerminal, openNativeTerminal } from '../agent/terminalBridge.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import styles from './Sider.module.css'
@@ -92,6 +100,38 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </div>
       </div>
       <div className={styles.bottom}>
+        <button
+          type="button"
+          className={styles.settings}
+          onClick={() => {
+            if (mobile) {
+              closeMobileSider()
+            }
+            if (!hasNativeTerminal()) {
+              showToast(t('agentTerminalWebOnly'))
+              return
+            }
+            void openNativeTerminal()
+          }}
+        >
+          <span className={styles.settingsIcon}>
+            <IconTerminalOutline16 />
+          </span>
+          <span className={styles.settingsLabel}>{t('agentTerminalOpen')}</span>
+        </button>
+        <button
+          type="button"
+          className={styles.settings}
+          onClick={() => {
+            closeMobileSider()
+            void exportAllChats()
+          }}
+        >
+          <span className={styles.settingsIcon}>
+            <IconDownloadOutline16 />
+          </span>
+          <span className={styles.settingsLabel}>{t('exportAllChats')}</span>
+        </button>
         <button type="button" className={styles.settings} onClick={() => openSettings('general')}>
           <span className={styles.settingsIcon}>
             <IconSettingsOutline16 />
@@ -141,17 +181,60 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
 }
 
 /** 移动端抽屉：浮在页面上方，点空白区域关闭。 */
+/** 量不到真实宽度时的兜底值，和 .mobile 的 width 一致 */
+const DRAWER_FALLBACK_WIDTH = 300
+
+/**
+ * 移动端抽屉：常驻挂载，靠 transform 滑动，避免打开/关闭时重新挂载整棵会话列表。
+ * 手指拖动时直接把「可见宽度」写成内联样式，跳过过渡，保证跟手；松手后才交给 CSS 过渡收尾。
+ */
 export const MobileSider = () => {
   const open = useMobileSider((state) => state.open)
-  if (!open) {
-    return null
-  }
+  const visible = useMobileSider((state) => state.visible)
+  const ref = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(DRAWER_FALLBACK_WIDTH)
+
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element) {
+      return
+    }
+    const measure = () => setWidth(element.getBoundingClientRect().width || DRAWER_FALLBACK_WIDTH)
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [])
+
+  const dragging = visible !== null
+  const shown = visible ?? (open ? width : 0)
+  const progress = width > 0 ? Math.min(1, Math.max(0, shown / width)) : 0
+
   return (
-    <>
-      <div className={styles.drawerMask} onClick={closeMobileSider} />
-      <div className={styles.drawer}>
+    <div
+      className={styles.drawerLayer}
+      style={{ pointerEvents: shown > 0 ? 'auto' : 'none' }}
+      aria-hidden={shown <= 0}
+    >
+      <div
+        className={styles.drawerMask}
+        style={{
+          opacity: progress,
+          transition: dragging ? 'none' : undefined,
+          pointerEvents: shown > 0 ? 'auto' : 'none',
+        }}
+        onClick={closeMobileSider}
+      />
+      <div
+        ref={ref}
+        data-mobile-sider
+        className={styles.drawer}
+        style={{
+          transform: `translate3d(${-(width - shown)}px, 0, 0)`,
+          transition: dragging ? 'none' : undefined,
+        }}
+      >
         <Sider mobile />
       </div>
-    </>
+    </div>
   )
 }

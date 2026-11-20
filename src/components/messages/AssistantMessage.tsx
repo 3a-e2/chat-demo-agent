@@ -1,10 +1,17 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
 import { memo } from 'react'
-import { IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
+import {
+  IconDownloadOutline16,
+  IconEllipsisOutline16,
+  IconRefreshOutline16,
+  IconWarningOutline16,
+} from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
-import { continueReply, regenerateReply } from '../../services/chat/store.js'
+import { continueReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
+import { exportChat, exportMessage } from '../../services/chat/export.js'
+import { Menu } from '../base/Menu.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
@@ -156,6 +163,41 @@ export const AssistantMessage = memo(function AssistantMessage({
                 regenerateReply(sessionId, message.id)
               }}
             />
+            <Menu
+              options={[
+                {
+                  key: 'export-message',
+                  label: t('exportThisMessage'),
+                  icon: <IconDownloadOutline16 />,
+                  onSelect: () => {
+                    const session = useChatStore.getState().sessionCache[sessionId]
+                    if (session) {
+                      void exportMessage(session, message)
+                    }
+                  },
+                },
+                {
+                  key: 'export-chat',
+                  label: t('exportChat'),
+                  icon: <IconDownloadOutline16 />,
+                  onSelect: () => {
+                    const session = useChatStore.getState().sessionCache[sessionId]
+                    if (session) {
+                      void exportChat(session)
+                    }
+                  },
+                },
+              ]}
+            >
+              {({ toggle }) => (
+                <IconButton
+                  icon={<IconEllipsisOutline16 />}
+                  tooltip={t('more')}
+                  tooltipPlacement="bottom"
+                  onClick={toggle}
+                />
+              )}
+            </Menu>
           </div>
           {isLast && canContinueReply(message) ? (
             <Button

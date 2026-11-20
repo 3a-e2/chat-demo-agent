@@ -3,12 +3,15 @@ import type { TranslationMessage } from '../../i18n/index.js'
 import { createId } from '../../utils/id.js'
 import {
   cancelUpload,
+  failAttachment,
   isImage,
+  markAttachmentLocal,
   resolveMimeType,
   uploadAttachment,
   validateFiles,
   type UploadTask,
 } from '../attachments.js'
+import { isCustomProvider } from '../api/provider.js'
 import type { FileAttachment } from './types.js'
 
 export type DraftAttachment = {
@@ -47,6 +50,15 @@ export const setDraftText = (sessionId: string | null, text: string) =>
   updateDraft(sessionId, (draft) => ({ ...draft, text }))
 
 const upload = (attachment: DraftAttachment, apiKey: string) => {
+  if (isCustomProvider()) {
+    // 第三方接口没有 Files API：图片留在本机发送时内联，文档附件不支持
+    if (attachment.isImage) {
+      markAttachmentLocal(attachment.id)
+    } else {
+      failAttachment(attachment.id, { key: 'customApiDocumentUnsupported' })
+    }
+    return
+  }
   // 上传任务负责记录错误，输入框的附件卡片展示失败及重试入口。
   void uploadAttachment(
     apiKey,
@@ -101,15 +113,17 @@ export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTa
   if (!text && draft.attachments.length === 0) {
     return null
   }
-  const files: (FileAttachment & { serverId: string; blob: Blob })[] = []
+  // 第三方接口的附件不上传，serverId 允许为空，发送时从本地原件内联
+  const local = isCustomProvider()
+  const files: (FileAttachment & { serverId: string | null; blob: Blob })[] = []
   for (const attachment of draft.attachments) {
     const task = tasks[attachment.id]
-    if (task?.status !== 'done' || !task.serverId) {
+    if (task?.status !== 'done' || (!task.serverId && !local)) {
       return null
     }
     files.push({
       id: attachment.id,
-      serverId: task.serverId,
+      serverId: task.serverId ?? null,
       name: attachment.file.name,
       size: attachment.file.size,
       isImage: attachment.isImage,

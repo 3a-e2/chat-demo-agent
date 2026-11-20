@@ -61,12 +61,25 @@ export type FindStep = {
 
 export type ReadLinkStep = { type: 'read_link'; links: PageItem[] }
 
+/** 本机终端里的一次工具调用：指令、状态与回填 */
+export type AgentToolStep = {
+  type: 'agent_tool'
+  key: string
+  toolUseId: string
+  name: string
+  command: string | null
+  status: ToolStatus
+  /** 回填给模型的原始文本（exitCode / stdout / stderr） */
+  content: string | null
+  durationMs: number | null
+}
+
 export type ThinkingStep = { type: 'thinking'; key: string; blocks: ThinkingPart[] }
 
 /** 工具调用前输出的说明文字 */
 export type PreambleStep = { type: 'text'; key: string; markdown: string }
 
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep
+export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep | AgentToolStep
 
 export type ReplyView = {
   steps: Step[]
@@ -244,6 +257,22 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
         mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
         steps.push(mergedThinking)
       }
+      return
+    }
+    if (block.type === 'agent_tool') {
+      // 工具调用前的过程说明到此为止，后面接工具行
+      flushPreamble()
+      steps.push({
+        type: 'agent_tool',
+        key: `tool-${block.toolUseId}`,
+        toolUseId: block.toolUseId,
+        name: block.name,
+        command: block.command,
+        status:
+          block.status === 'running' ? 'wip' : block.status === 'failed' ? 'failed' : 'done',
+        content: block.content ?? null,
+        durationMs: block.durationMs ?? null,
+      })
       return
     }
     if (block.type !== 'server_tool_use') {

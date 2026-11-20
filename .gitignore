@@ -1,4 +1,7 @@
-node_modules/
+node_modules
+
+# 正式签名密钥与口令，绝不入库
+keystore/
 dist/
 build/
 .pnpm-store/
@@ -9,3 +12,17 @@ build/
 .env.*
 !.env.example
 tmp/
+android/keystore.properties
+
+# 签名文件与构建产物，绝不入库
+*.apk
+*.idsig
+*.jks
+*.keystore
+*.hprof
+local.properties
+.gradle/
+.idea/
+*.iml
+android/app/src/main/assets/ubuntu-rootfs.bin
+android/app/src/main/assets/public/

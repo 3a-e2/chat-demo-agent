@@ -6,6 +6,7 @@ import {
   IconDownloadOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
+  IconLinkOutline16,
   IconSettingsOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
@@ -33,11 +34,13 @@ import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
+import { CustomApiSection } from './CustomApiSection.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
 /**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）与「数据管理」（API Key、导入、导出、删除）。
+ * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）、「数据管理」（API Key、导入、导出、删除）
+ * 与「第三方接口」（OpenAI 兼容地址、密钥、模型）。
  * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
  */
 export const SettingsDialog = () => {
@@ -52,6 +55,7 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     icon: <IconSettingsOutline16 />,
   },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
+  { value: 'custom', label: 'settingDialogAsideCustomOptionLabel', icon: <IconLinkOutline16 /> },
 ]
 
 const SettingsContent = () => {
@@ -101,6 +105,8 @@ const SettingsContent = () => {
               <TtsVoiceSetting />
               <LocationSetting />
             </>
+          ) : section === 'custom' ? (
+            <CustomApiSection />
           ) : (
             <>
               <ApiKeyField editor={apiKeyEditor} />
@@ -454,8 +460,10 @@ const useHistoryImport = () => {
     try {
       const count = await importHistory(file)
       setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
-    } catch {
-      setStatus({ key: 'historyImportFailed', error: true })
+    } catch (error) {
+      // 四种原因（不是 ZIP / 内容损坏 / 版本无效 / 版本过新）原来都挤成同一句
+      // 「格式错误，请重新导出」，用户照做也没用。BackupError 自带具体 key，直接用它。
+      setStatus({ key: error instanceof BackupError ? error.key : 'historyImportFailed', error: true })
     } finally {
       importing.current = false
       setBusy(false)

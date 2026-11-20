@@ -139,8 +139,16 @@ const readBlock = (value: unknown): OutputBlockStart | null => {
       } as OutputBlockStart
     }
     case 'tool_use':
-      // 不展示客户端工具内容；交给回复归并层关闭这条回复的续写能力。
-      break
+      // 客户端工具调用：input 在 content_block_start 时通常为 {}，
+      // 完整入参靠后续 input_json_delta 拼接，这里只校验块本身的骨架。
+      return isString(value.id) && isString(value.name)
+        ? {
+            type: 'tool_use',
+            id: value.id,
+            name: value.name,
+            input: isRecord(value.input) ? value.input : {},
+          }
+        : null
     default:
       return null
   }
@@ -160,6 +168,9 @@ const readDelta = (value: unknown): ContentBlockDelta | null => {
       return isString(value.signature) ? (value as ContentBlockDelta) : null
     case 'citations_delta':
       return isCitation(value.citation) ? (value as ContentBlockDelta) : null
+    case 'input_json_delta':
+      // 工具入参分片，可能是不完整的 JSON 前缀，只能原样累积，不能在此解析。
+      return isString(value.partial_json) ? (value as ContentBlockDelta) : null
     default:
       return null
   }

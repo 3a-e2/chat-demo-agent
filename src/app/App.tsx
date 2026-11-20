@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
+import { useEdgeSwipe } from './useEdgeSwipe.js'
 import {
   bindChatPersistence,
   initChat,
@@ -51,6 +52,8 @@ export const App = () => {
   const activeId = useChatStore((state) => state.activeId)
 
   usePreventPageScroll(isMobile)
+  // 左缘右滑打开历史（会话列表），抽屉打开时左滑关闭
+  useEdgeSwipe(isMobile)
 
   useEffect(() => {
     document.documentElement.lang = locale

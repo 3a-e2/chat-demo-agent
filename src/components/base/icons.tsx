@@ -523,3 +523,15 @@ export const IconToastError16 = () => (
     />
   </svg>
 )
+
+export const IconTerminalOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M2.9 4.2 5.7 8l-2.8 3.8M7.6 11.8h5.2"
+      stroke="currentColor"
+      strokeWidth={1.2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+)

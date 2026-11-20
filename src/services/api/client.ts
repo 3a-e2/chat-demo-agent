@@ -141,21 +141,44 @@ const hasFile = (body: CreateMessageRequest) =>
  * POST /anthropic/v1/messages（stream: true），逐个产出流式事件，收到 message_stop 时结束。
  * ping、保活注释与无法解析的内容不产出；中止请求时抛出 signal 的 AbortError。
  */
+/** 服务端不认 budget_tokens 时的降级请求体：保留开关，去掉预算 */
+const dropBudget = (body: CreateMessageRequest): CreateMessageRequest | null =>
+  body.thinking.budget_tokens === undefined
+    ? null
+    : { ...body, thinking: { type: body.thinking.type } }
+
+/** 400/422 且报错指向 thinking 预算，才认为是「不支持该字段」 */
+const isBudgetRejected = (error: unknown) =>
+  error instanceof ApiError &&
+  (error.status === 400 || error.status === 422) &&
+  /budget_tokens|thinking/i.test(error.message)
+
 export async function* streamMessage(
   apiKey: string,
   body: CreateMessageRequest,
   signal: AbortSignal
 ): AsyncGenerator<MessageStreamEvent> {
-  const response = await request(`${ANTHROPIC_BASE_URL}/messages`, {
-    method: 'POST',
-    headers: {
-      ...anthropicHeaders(apiKey, hasFile(body)),
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
-    },
-    body: JSON.stringify({ ...body, stream: true }),
-    signal,
-  })
+  const send = (payload: CreateMessageRequest) =>
+    request(`${ANTHROPIC_BASE_URL}/messages`, {
+      method: 'POST',
+      headers: {
+        ...anthropicHeaders(apiKey, hasFile(payload)),
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify({ ...payload, stream: true }),
+      signal,
+    })
+  let response: Response
+  try {
+    response = await send(body)
+  } catch (error) {
+    const fallback = isBudgetRejected(error) ? dropBudget(body) : null
+    if (!fallback) {
+      throw error
+    }
+    response = await send(fallback)
+  }
   const contentType = response.headers.get('Content-Type') ?? ''
   if (!response.body || !contentType.includes('text/event-stream')) {
     throw await readErrorResponse(response, 'protocol', '')

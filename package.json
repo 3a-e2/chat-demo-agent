@@ -1,6 +1,6 @@
 {
   "name": "chat-demo",
-  "version": "0.1.1",
+  "version": "2.0.0",
   "description": "基于 DeepSeek API 的静态聊天示例。",
   "license": "MIT",
   "private": true,
@@ -13,6 +13,8 @@
     "format": "oxfmt --write ."
   },
   "dependencies": {
+    "@capacitor/core": "^8.6.2",
+    "@rspack/binding-linux-arm64-gnu": "2.0.2",
     "@types/katex": "^0.16.5",
     "@types/mdast": "~4.0.3",
     "@types/prismjs": "^1.26.1",
@@ -35,6 +37,10 @@
     "zustand": "4.4.7"
   },
   "devDependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^8.6.2",
+    "@img/sharp-wasm32": "^0.35.5",
     "@rspack/cli": "2.0.2",
     "@rspack/core": "2.0.2",
     "@rspack/dev-server": "2.0.1",
@@ -42,6 +48,7 @@
     "@types/node": "~20.9.2",
     "oxfmt": "0.48.0",
     "oxlint": "1.63.0",
-    "typescript": "7.0.2"
+    "sharp": "^0.35.5",
+    "typescript": "^6.0.3"
   }
 }

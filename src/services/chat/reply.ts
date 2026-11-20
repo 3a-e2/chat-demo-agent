@@ -1,3 +1,4 @@
+import type { AgentStreamEvent } from '../agent/loop.js'
 import type {
   AssistantBlockParam,
   FileBlockParam,
@@ -19,17 +20,22 @@ import type {
  * 文件按 Files API 的 file_id（附件的 serverId）引用：图片用 image 块，其余用 document 块。
  * 发送前 streamReply 会先补齐 serverId；仍为 null 的是本地没有原件的附件，不进入请求。
  */
-const toFileBlocks = (files: FileAttachment[]): FileBlockParam[] =>
-  files.flatMap(({ serverId, isImage }) =>
-    serverId
+/**
+ * 附件块：官方接口用上传得到的 serverId；第三方接口没有 Files API，
+ * 图片用本地附件 id 占位（发送时按原件内联），文档类附件不进入请求。
+ */
+const toFileBlocks = (files: FileAttachment[], local: boolean): FileBlockParam[] =>
+  files.flatMap(({ id, serverId, isImage }) => {
+    const fileId = serverId ?? (local && isImage ? id : null)
+    return fileId
       ? [
           {
             type: isImage ? 'image' : 'document',
-            source: { type: 'file', file_id: serverId },
+            source: { type: 'file', file_id: fileId },
           },
         ]
       : []
-  )
+  })
 
 const toReplyBlock = (block: OutputBlockStart, now: number): ReplyBlock | null => {
   switch (block.type) {
@@ -136,6 +142,93 @@ export const applyEvent = (
   }
 }
 
+/** 客户端工具入参里的 command */
+export const readAgentCommand = (input: unknown): string | null => {
+  if (typeof input !== 'object' || input === null) {
+    return null
+  }
+  const { command } = input as { command?: unknown }
+  return typeof command === 'string' && command.trim() ? command.trim() : null
+}
+
+/**
+ * 把 Agent 循环的事件并进回复：思考与正文按增量累积，工具调用落成可展示的块（含指令与回填）。
+ * 与 applyEvent 的区别是工具入参一次给全，不需要拼 input_json_delta。
+ */
+export const applyAgentEvent = (
+  reply: AssistantMessage,
+  event: AgentStreamEvent,
+  now: number
+): AssistantMessage => {
+  const next: AssistantMessage =
+    reply.status === 'streaming' ? reply : { ...reply, status: 'streaming' }
+  const blocks = [...next.blocks]
+  const last = blocks.at(-1)
+
+  if (event.type === 'thinking' || event.type === 'text') {
+    const text = event.text
+    if (!text) {
+      return next
+    }
+    if (event.type === 'thinking') {
+      if (last?.type === 'thinking' && last.endedAt === undefined) {
+        blocks[blocks.length - 1] = { ...last, thinking: last.thinking + text }
+        return { ...next, blocks }
+      }
+      if (last?.type === 'thinking') {
+        blocks[blocks.length - 1] = { ...last, endedAt: now }
+      }
+      blocks.push({ type: 'thinking', thinking: text, signature: '', startedAt: now })
+      return { ...next, blocks }
+    }
+    if (last?.type === 'text') {
+      blocks[blocks.length - 1] = { ...last, text: last.text + text }
+      return { ...next, blocks }
+    }
+    if (last?.type === 'thinking' && last.endedAt === undefined) {
+      blocks[blocks.length - 1] = { ...last, endedAt: now }
+    }
+    blocks.push({ type: 'text', text })
+    return { ...next, blocks }
+  }
+
+  if (event.type === 'tool_call') {
+    if (last?.type === 'thinking' && last.endedAt === undefined) {
+      blocks[blocks.length - 1] = { ...last, endedAt: now }
+    }
+    blocks.push({
+      type: 'agent_tool',
+      toolUseId: event.call.id,
+      name: event.call.name,
+      command: readAgentCommand(event.call.input),
+      status: 'running',
+      startedAt: now,
+    })
+    // 工具往返过的回答不能当续写前缀
+    return { ...next, blocks, prefix: false }
+  }
+
+  if (event.type === 'tool_result') {
+    const index = blocks.findIndex(
+      (block) => block.type === 'agent_tool' && block.toolUseId === event.call.id
+    )
+    const block = blocks[index]
+    if (!block || block.type !== 'agent_tool') {
+      return next
+    }
+    blocks[index] = {
+      ...block,
+      status: event.outcome.isError ? 'failed' : 'done',
+      content: event.outcome.content,
+      durationMs: event.outcome.durationMs,
+      endedAt: now,
+    }
+    return { ...next, blocks }
+  }
+
+  return next
+}
+
 /**
  * 回复结束：未结束的思考块以当前时间收尾。
  * 安全拒绝（stop_reason: refusal）时已下发的思考与正文不能撤回，按协议要求由客户端丢弃，只保留工具块。
@@ -155,7 +248,9 @@ export const settleReply = (
     }
     return block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined
       ? [{ ...block, endedAt: now }]
-      : [block]
+      : block.type === 'agent_tool' && block.status === 'running'
+        ? [{ ...block, status: 'failed', endedAt: now }]
+        : [block]
   }),
 })
 
@@ -202,8 +297,8 @@ const isUsableReply = (message: Message): message is AssistantMessage =>
   getReplyText(message) !== ''
 
 /** 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用 */
-const toUserParam = ({ content, files }: UserMessage): MessageParam => {
-  const blocks = toFileBlocks(files)
+const toUserParam = ({ content, files }: UserMessage, local: boolean): MessageParam => {
+  const blocks = toFileBlocks(files, local)
   return blocks.length === 0
     ? { role: 'user', content }
     : {
@@ -305,7 +400,9 @@ export const toRequestMessages = (
   question: UserMessage,
   prefix?: AssistantMessage,
   thinking = prefix?.thinking ?? false,
-  latestReminder?: string
+  latestReminder?: string,
+  /** 第三方接口：附件没有 serverId，图片按本地 id 内联 */
+  localAttachments = false
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -318,14 +415,14 @@ export const toRequestMessages = (
   }
   for (const [user, reply] of getContextRounds(history)) {
     // 历史提问没有文字、附件也都没有 serverId 时，提问为空，连同回答一起省略。
-    if (!user.content && toFileBlocks(user.files).length === 0) {
+    if (!user.content && toFileBlocks(user.files, localAttachments).length === 0) {
       continue
     }
     appendReminder(reply.latestReminder)
-    messages.push(toUserParam(user), toAssistantParam(reply))
+    messages.push(toUserParam(user, localAttachments), toAssistantParam(reply))
   }
   appendReminder(latestReminder)
-  messages.push(toUserParam(question))
+  messages.push(toUserParam(question, localAttachments))
   if (prefix?.prefix) {
     const assistant = toAssistantParam(prefix, true, thinking)
     // 没有非空白正文或有效思考时直接重发原问题，避免服务端拒绝空 Prefill。

@@ -1,4 +1,6 @@
 import { Inflate } from 'fflate'
+import { BackupError } from './errors.js'
+import { MANIFEST_PATH } from './paths.js'
 
 const READ_CHUNK_BYTES = 256 * 1024
 // 控制每轮同步解压的工作量；输出交给调用方保存后才继续读取。
@@ -85,6 +87,39 @@ type Entry = {
   offset: number
 }
 
+/**
+ * 重新打包时最容易多出来的东西：macOS 的 __MACOSX 资源叉、.DS_Store、Windows 的 Thumbs.db，
+ * 以及「压缩到文件夹」多出的一层顶层目录。这些在语义上与导出内容无关，
+ * 原来的实现遇到任意一个就直接判定整个文件无效，于是同一个 zip 自己导得进、别人传过来就导不进。
+ */
+const NOISE_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
+
+const isNoise = (path: string) =>
+  path.split('/').some((part) => part === '__MACOSX') ||
+  NOISE_FILES.has(path.slice(path.lastIndexOf('/') + 1))
+
+/**
+ * 去掉噪音条目；若所有条目被同一层目录包着（且该层下有 manifest.json），剥掉这层前缀。
+ * 只剥一层：`a/b/manifest.json` 这种两层包裹不猜，留给后续校验报错。
+ */
+const normalizeEntries = (entries: Entry[]): Entry[] => {
+  const kept = entries.filter((entry) => !isNoise(entry.path))
+  if (kept.length === 0 || kept.some((entry) => entry.path === MANIFEST_PATH)) {
+    return kept
+  }
+  const root = kept[0].path.split('/')[0]
+  if (
+    kept.every((entry) => entry.path.startsWith(root + '/')) &&
+    kept.some((entry) => entry.path === root + '/' + MANIFEST_PATH)
+  ) {
+    for (const entry of kept) {
+      entry.path = entry.path.slice(root.length + 1)
+    }
+  }
+  // 剥完前缀变成空串的那条就是顶层目录本身，丢掉
+  return kept.filter((entry) => entry.path !== '')
+}
+
 const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: number }> => {
   if (file.size < 22) {
     invalid()
@@ -110,12 +145,13 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
     tailView.getUint16(end + 4, true) !== 0 ||
     tailView.getUint16(end + 6, true) !== 0 ||
     tailView.getUint16(end + 8, true) !== count ||
-    count === 0xffff ||
-    size === 0xffffffff ||
-    offset === 0xffffffff ||
     offset + size !== tailStart + end
   ) {
     invalid()
+  }
+  // Zip64：条目数或偏移溢出，说明不是普通压缩工具写的。单列原因，提示换工具重打包。
+  if (count === 0xffff || size === 0xffffffff || offset === 0xffffffff) {
+    throw new BackupError('backupZip64')
   }
   const entries: Entry[] = []
   const paths = new Set<string>()
@@ -174,7 +210,7 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
   if (cursor !== size) {
     invalid()
   }
-  return { entries: entries.sort((a, b) => a.offset - b.offset), offset }
+  return { entries: normalizeEntries(entries.sort((a, b) => a.offset - b.offset)), offset }
 }
 
 const readEntryOffset = async (file: File, entry: Entry, boundary: number) => {

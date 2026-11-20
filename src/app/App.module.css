@@ -57,6 +57,14 @@
     position: fixed;
     top: var(--app-viewport-top, 0px);
     bottom: auto;
-    height: var(--app-viewport-height, 100dvh);
+    /* 回退值必须是旧内核认识的单位：var() 里的 dvh 一旦非法，整条声明会被丢弃变成 auto */
+    height: var(--app-viewport-height, 100vh);
+  }
+
+  /* dvh 需要 Chromium 108+，用 @supports 单独升级，旧内核不会看到这条声明 */
+  @supports (height: 1dvh) {
+    .frame {
+      height: var(--app-viewport-height, 100dvh);
+    }
   }
 }

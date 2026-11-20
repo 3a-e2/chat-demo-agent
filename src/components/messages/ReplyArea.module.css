@@ -2,6 +2,13 @@
   margin-bottom: 10px;
 }
 
+.toolCount {
+  margin-bottom: 6px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .title {
   display: flex;
   align-items: center;

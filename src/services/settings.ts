@@ -7,25 +7,45 @@ export type Locale = 'zh-CN' | 'en-US'
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
-/** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
-type Settings = {
+/** 思考强度：off 关闭，low→max 预算递增 */
+export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'max'
+
+export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'max']
+
+/** 传给服务端的思考预算；off 时不发 budget_tokens */
+export const thinkingBudget = (level: ThinkingLevel): number | null => THINKING_BUDGETS[level]
+
+/** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、思考强度、Agent 与联网搜索开关、侧边栏收起状态 */
+export type Settings = {
   apiKey: string | null
+  /** 第三方 OpenAI 兼容接口；三项都填了才启用，优先于 DeepSeek */
+  customBaseUrl: string
+  customApiKey: string | null
+  customModel: string
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
   ttsVoice: TtsVoice
   thinking: boolean
+  thinkingLevel: ThinkingLevel
+  /** Agent 模式：聊天时允许模型调用本机终端执行命令 */
+  agent: boolean
   search: boolean
   siderCollapsed: boolean
 }
 
 const KEYS = {
   apiKey: 'chat-demo:api-key',
+  customBaseUrl: 'chat-demo:custom-base-url',
+  customApiKey: 'chat-demo:custom-api-key',
+  customModel: 'chat-demo:custom-model',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
+  thinkingLevel: 'chat-demo:thinking-level',
+  agent: 'chat-demo:agent',
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
 } as const
@@ -87,13 +107,27 @@ const initialThemePreference = (): ThemePreference => {
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
+/** 老版本只存了布尔开关，升级后按 true→high 迁移 */
+const initialThinkingLevel = (): ThinkingLevel => {
+  const saved = read(KEYS.thinkingLevel)
+  if (saved && (THINKING_LEVELS as string[]).includes(saved)) {
+    return saved as ThinkingLevel
+  }
+  return read(KEYS.thinking) === 'true' ? 'high' : 'off'
+}
+
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
+  customBaseUrl: read(KEYS.customBaseUrl) ?? '',
+  customApiKey: read(KEYS.customApiKey),
+  customModel: read(KEYS.customModel) ?? '',
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
   ttsVoice: initialTtsVoice(),
-  thinking: read(KEYS.thinking) === 'true',
+  thinkingLevel: initialThinkingLevel(),
+  thinking: initialThinkingLevel() !== 'off',
+  agent: read(KEYS.agent) === 'true',
   search: read(KEYS.search) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
 }))
@@ -124,9 +158,48 @@ export const setApiKey = (apiKey: string | null) => {
   useSettings.setState({ apiKey })
 }
 
+export type CustomEndpoint = { baseUrl: string; apiKey: string | null; model: string }
+
+/** 保存第三方接口的三项配置；留空即视为不使用 */
+export const setCustomEndpoint = ({
+  baseUrl,
+  apiKey,
+  model,
+}: { baseUrl?: string; apiKey?: string | null; model?: string }) => {
+  const next = {
+    customBaseUrl: baseUrl ?? useSettings.getState().customBaseUrl,
+    customApiKey: apiKey === undefined ? useSettings.getState().customApiKey : apiKey,
+    customModel: model ?? useSettings.getState().customModel,
+  }
+  write(KEYS.customBaseUrl, next.customBaseUrl)
+  write(KEYS.customApiKey, next.customApiKey)
+  write(KEYS.customModel, next.customModel)
+  useSettings.setState(next)
+}
+
+/** 各档思考强度的预算；off 时不发 thinking 也不发预算 */
+export const THINKING_BUDGETS: Record<ThinkingLevel, number | null> = {
+  off: null,
+  low: 1024,
+  medium: 2048,
+  high: 4096,
+  max: 16384,
+}
+
+/** 兼容旧调用：布尔开关等价于 off / high */
 export const setThinking = (thinking: boolean) => {
-  write(KEYS.thinking, String(thinking))
-  useSettings.setState({ thinking })
+  setThinkingLevel(thinking ? 'high' : 'off')
+}
+
+export const setThinkingLevel = (thinkingLevel: ThinkingLevel) => {
+  write(KEYS.thinkingLevel, thinkingLevel)
+  write(KEYS.thinking, String(thinkingLevel !== 'off'))
+  useSettings.setState({ thinkingLevel, thinking: thinkingLevel !== 'off' })
+}
+
+export const setAgent = (agent: boolean) => {
+  write(KEYS.agent, String(agent))
+  useSettings.setState({ agent })
 }
 
 export const setSearch = (search: boolean) => {

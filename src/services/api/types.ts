@@ -146,18 +146,44 @@ export type WebSearchToolResultBlockParam = WebSearchToolResultBlock
 /** 只回传 read_link 结果；成功时原样保留 signature，供服务端解密恢复网页上下文 */
 export type WebFetchToolResultBlockParam = WebFetchToolResultBlock
 
+/**
+ * 客户端自定义工具（Anthropic 兼容格式）：服务端只负责发起调用，
+ * 真正执行由前端完成，结果以 tool_result 块回传。
+ */
+export type CustomToolDef = {
+  name: string
+  description: string
+  input_schema: {
+    type: 'object'
+    properties: Record<string, unknown>
+    required?: string[]
+  }
+}
+
+/** 客户端工具调用块；回传历史时须紧跟同一轮的 tool_result */
+export type ToolUseBlockParam = Pick<ToolUseBlock, 'type' | 'id' | 'name' | 'input'>
+
+/** 工具执行结果块，由 user 轮携带；is_error 标记执行失败 */
+export type ToolResultBlockParam = {
+  type: 'tool_result'
+  tool_use_id: string
+  content: string
+  is_error?: boolean
+}
+
 export type AssistantBlockParam =
   | TextBlockParam
   | ThinkingBlock
   | ServerToolUseBlockParam
   | WebSearchToolResultBlockParam
   | WebFetchToolResultBlockParam
+  | ToolUseBlockParam
 
 /** 末尾 assistant 自动触发继续生成，无需 prefix 字段 */
 export type MessageParam =
   /** Chat Engine 扩展角色，位于对应 user 前；需服务端支持 latest_reminder。 */
   | { role: 'latest_reminder'; content: string }
-  | { role: 'user'; content: string | (FileBlockParam | TextBlockParam)[] }
+  | { role: 'user'; content: string | (FileBlockParam | TextBlockParam | ToolResultBlockParam)[] }
   | { role: 'assistant'; content: AssistantBlockParam[] }
 
 /** 开启联网搜索与边想边搜 */
@@ -176,8 +202,9 @@ export type CreateMessageRequest = {
   model: ChatModel
   system: string
   messages: MessageParam[]
-  thinking: { type: 'enabled' | 'disabled' }
-  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool)[]
+  /** budget_tokens 为思考预算，只在开启思考时携带；服务端不接受时前端会退回只发 type */
+  thinking: { type: 'enabled' | 'disabled'; budget_tokens?: number }
+  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool | CustomToolDef)[]
   safety_check: { level: 'high' }
   title?: { enabled: boolean }
 }

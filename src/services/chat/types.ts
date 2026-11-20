@@ -62,8 +62,26 @@ export type TextPart = {
   isTemplate?: boolean
 }
 
+/**
+ * 客户端工具（本机终端）的一次调用：只用于展示与「能否续写」的判断，
+ * 历史回传时直接丢弃——服务端的工具往返要求成对的 tool_use/tool_result，我们只保存展示用的摘要。
+ */
+export type AgentToolPart = {
+  type: 'agent_tool'
+  toolUseId: string
+  name: string
+  /** 入参里的 command，解析不出时为 null */
+  command: string | null
+  status: 'running' | 'done' | 'failed'
+  /** 回填给模型的完整文本（exitCode / cwd / stdout / stderr），前端按同样的格式拆分展示 */
+  content?: string
+  durationMs?: number
+  startedAt?: number
+  endedAt?: number
+}
+
 /** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果 */
-export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
+export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock | AgentToolPart
 
 /**
  * pending：已发出请求，还没收到事件；streaming：正在接收；

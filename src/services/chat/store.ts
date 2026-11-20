@@ -1,10 +1,13 @@
 import { create } from 'zustand'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
+import { streamCustomMessage } from '../api/openai.js'
+import { isCustomProvider, resolveProvider } from '../api/provider.js'
 import type { ChatModel, CreateMessageRequest } from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import { cancelUpload, describeUploadError, uploadAttachment, useUploads } from '../attachments.js'
-import { useSettings } from '../settings.js'
+import { runAgent } from '../agent/loop.js'
+import { useSettings, THINKING_BUDGETS } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
@@ -16,6 +19,7 @@ import {
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
 import {
+  applyAgentEvent,
   applyEvent,
   canContinueReply,
   getContextRounds,
@@ -286,6 +290,31 @@ const settleInterrupted = (session: Session): Session => {
         : m
     ),
   }
+}
+
+/**
+ * 导出用：按传入顺序读取会话完整内容。
+ * 直接查库、不写缓存——缓存上限只有 5 个，导出全部会话会把当前打开的会话挤出去。
+ * 单个会话读取失败只记录，不打断整批导出。
+ */
+export const readSessionsForExport = async (ids: string[]): Promise<Session[]> => {
+  const sessions: Session[] = []
+  for (const id of ids) {
+    const cached = getSession(id)
+    if (cached) {
+      sessions.push(cached)
+      continue
+    }
+    try {
+      const stored = await db.loadSession(id)
+      if (stored) {
+        sessions.push(settleInterrupted(normalizeSession(stored)))
+      }
+    } catch (error) {
+      db.reportStorageError('read session')(error)
+    }
+  }
+  return sessions
 }
 
 export const initChat = (): Promise<void> => {
@@ -814,6 +843,10 @@ const refreshRequest = (sessionId: string, request: Request): Request => {
  *   失败静默跳过，该附件不进入本次请求，下次发送时再试。
  */
 const prepareFiles = async (sessionId: string, request: Request, signal: AbortSignal) => {
+  // 第三方接口没有 Files API：图片按本地原件内联进请求，无需补传 serverId
+  if (isCustomProvider()) {
+    return request
+  }
   const epoch = historyEpoch
   // 服务端判定 file_id 失效时会清掉会话里的 serverId，先用最新消息替换请求快照，
   // 否则快照里仍是旧 id，补传会直接复用它。
@@ -994,21 +1027,85 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           prepared.question,
           prepared.prefix,
           initial.thinking ?? false,
-          latestReminder
+          latestReminder,
+          isCustomProvider(useSettings.getState())
         )
-        const events = streamMessage(
-          useSettings.getState().apiKey ?? '',
-          {
-            model: initial.model ?? MODEL,
+        const settings = useSettings.getState()
+        const provider = resolveProvider(settings)
+        if (!provider) {
+          // 正常路径由输入框先引导用户去设置，这里兜底避免发出空 Key 的请求
+          reply = settleReply(reply, 'error', Date.now(), {
+            kind: 'http',
+            message: '',
+            status: 401,
+            localMessage: { key: 'apiKeyRequired' },
+          })
+          break
+        }
+        // 第三方接口没有客户端工具调用能力，Agent 模式只在官方接口下生效
+        if (settings.agent && provider.kind !== 'custom') {
+          const schedule = () => {
+            if (document.visibilityState === 'hidden') {
+              flush()
+            } else {
+              frame ||= requestAnimationFrame(flush)
+            }
+          }
+          // Agent 循环没有 title 参数，新会话用首句兜个标题，别让侧边栏一片「新对话」
+          if (titleRequests.has(controller)) {
+            const title = prepared.question.content.trim().replace(/\s+/g, ' ').slice(0, 24)
+            if (title) {
+              updateSession(sessionId, (session) =>
+                session.title ? session : { ...session, title }
+              )
+            }
+            titleRequests.delete(controller)
+          }
+          await runAgent({
+            apiKey: provider.apiKey,
             system: SYSTEM_PROMPT,
             messages,
-            thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-            safety_check: SAFETY_CHECK,
-            tools: serverTools(initial.search ?? false),
-            ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+            signal: controller.signal,
+            model: initial.model ?? MODEL,
+            thinking: initial.thinking ?? false,
+            thinkingBudget: THINKING_BUDGETS[settings.thinkingLevel] ?? null,
+            serverTools: serverTools(initial.search ?? false),
+            onEvent: (event) => {
+              reply = applyAgentEvent(reply, event, Date.now())
+              schedule()
+            },
+          })
+          receivedContent = true
+          reply = settleReply(reply, 'done', Date.now())
+          break
+        }
+        // 思考强度：off 时只发 disabled，否则带上对应档位的预算
+        const budget = initial.thinking ? THINKING_BUDGETS[settings.thinkingLevel] : null
+        // 第三方接口没有 title 参数，新会话同样用首句兜标题
+        if (provider.kind === 'custom' && titleRequests.has(controller)) {
+          const title = prepared.question.content.trim().replace(/\s+/g, ' ').slice(0, 24)
+          if (title) {
+            updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+          }
+          titleRequests.delete(controller)
+        }
+        const payload: CreateMessageRequest = {
+          model: initial.model ?? MODEL,
+          system: SYSTEM_PROMPT,
+          messages,
+          thinking: {
+            type: initial.thinking ? 'enabled' : 'disabled',
+            ...(budget ? { budget_tokens: budget } : {}),
           },
-          controller.signal
-        )
+          safety_check: SAFETY_CHECK,
+          // 第三方接口只实现对话：联网搜索工具由官方接口提供
+          tools: provider.kind === 'custom' ? [] : serverTools(initial.search ?? false),
+          ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+        }
+        const events =
+          provider.kind === 'custom'
+            ? streamCustomMessage(provider, payload, controller.signal)
+            : streamMessage(provider.apiKey, payload, controller.signal)
         const blockIndexes = new Map<number, number>()
         for await (const event of events) {
           receivedContent ||= event.type === 'content_block_start'

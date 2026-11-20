@@ -147,7 +147,8 @@ const enqueueUpload = (
  */
 export type UploadTask =
   | { status: 'uploading' }
-  | { status: 'done'; serverId: string }
+  /** serverId 为 null：第三方接口不需要上传，原件只在本地 */
+  | { status: 'done'; serverId: string | null }
   | { status: 'error'; error: TranslationMessage; retryable: boolean }
 
 type UploadState = { tasks: Record<string, UploadTask> }
@@ -162,6 +163,14 @@ const setTask = (id: string, task: UploadTask | null) =>
   }))
 
 const pending = new Map<string, { promise: Promise<string>; controller: AbortController }>()
+
+/** 第三方接口：不上传，直接把任务标记为完成（serverId 为 null），发送时读本地原件内联 */
+export const markAttachmentLocal = (id: string) =>
+  setTask(id, { status: 'done', serverId: null })
+
+/** 第三方接口：不支持的类型直接标记失败，且不提供重试入口 */
+export const failAttachment = (id: string, error: TranslationMessage) =>
+  setTask(id, { status: 'error', error, retryable: false })
 
 /** 开始（或复用进行中的）上传，返回服务端 file_id；失败时任务记为 error 并抛出原错误 */
 export const uploadAttachment = (

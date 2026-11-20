@@ -29,6 +29,7 @@ import {
   type Step,
 } from '../../services/chat/view.js'
 import { Tooltip } from '../base/Tooltip.js'
+import { ToolCallCard } from '../agent/ToolCallCard.js'
 import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
@@ -64,7 +65,7 @@ export const ReplyArea = memo(function ReplyArea({
   streaming: boolean
   hasResponse: boolean
 }) {
-  useTranslate()
+  const t = useTranslate()
   const [open, setOpen] = useState(true)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
@@ -75,8 +76,12 @@ export const ReplyArea = memo(function ReplyArea({
   const thinking = message.thinking ?? view.steps.some((step) => step.type === 'thinking')
   const title = thinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
   const stopped = !streaming && !hasResponse
+  const toolCount = view.steps.filter((step) => step.type === 'agent_tool').length
   return (
     <div className={styles.area}>
+      {toolCount > 0 ? (
+        <div className={styles.toolCount}>{t('agentToolsUsed', { count: toolCount })}</div>
+      ) : null}
       {title ? (
         <div className={styles.title} onClick={() => setOpen((value) => !value)}>
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)}>
@@ -123,6 +128,25 @@ const StepItem = ({
   isLast: boolean
 }) => {
   switch (step.type) {
+    case 'agent_tool':
+      return (
+        <ContentItem isLast={isLast} active={step.status === 'wip'}>
+          <ToolCallCard
+            name={step.name}
+            command={step.command}
+            state={step.status === 'wip' ? 'running' : 'done'}
+            outcome={
+              step.content
+                ? {
+                    content: step.content,
+                    isError: step.status === 'failed',
+                    durationMs: step.durationMs ?? 0,
+                  }
+                : undefined
+            }
+          />
+        </ContentItem>
+      )
     case 'thinking': {
       const lastBlock = step.blocks.at(-1)
       const thinking =
