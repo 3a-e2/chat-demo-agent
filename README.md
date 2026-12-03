@@ -10,8 +10,8 @@
 *   **UI 升级**：重构界面，交互更现代、更流畅。
 
 ##  下载安装
-
-* 直接下载 APK：点击上方文件列表中的 `deepseek-agent-2.0.0-release.apk`。
+* 进入release
+* 直接下载 APK：点击上方文件列表中的 `xxx.apk`。
 * 获取源码：点击上方文件列表下载 `source-code.zip`。
 源码运行
 
