@@ -31,6 +31,12 @@ import styles from './MessageList.module.css'
 
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
+/** 长会话只渲染最近这么多条，其余等用户往上滑再加载，避免一次建几千个 DOM */
+const INITIAL_WINDOW = 30
+/** 滚到顶部附近时，每次往前补多少条 */
+const WINDOW_STEP = 40
+/** 距顶部小于该值即触发加载更早消息 */
+const LOAD_NEAR_TOP = 64
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
 
 export const MessageList = ({
@@ -49,6 +55,22 @@ export const MessageList = ({
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
   const messages = getVisibleMessages(session)
+  // 窗口只对「当前会话」生效：切会话立即回到最近 INITIAL_WINDOW 条
+  const [windowState, setWindowState] = useState({
+    id: session.id,
+    count: INITIAL_WINDOW,
+  })
+  useEffect(() => {
+    setWindowState({ id: session.id, count: INITIAL_WINDOW })
+  }, [session.id])
+  const windowCount = windowState.id === session.id ? windowState.count : INITIAL_WINDOW
+  const hiddenCount = Math.max(0, messages.length - windowCount)
+  const visibleMessages = hiddenCount > 0 ? messages.slice(hiddenCount) : messages
+  // 滚动回调是原生监听的，拿 ref 读最新窗口状态
+  const windowRef = useRef({ id: session.id, count: windowCount, hasMore: hiddenCount > 0 })
+  windowRef.current = { id: session.id, count: windowCount, hasMore: hiddenCount > 0 }
+  // 补加载更早消息后，用高度差把阅读位置钉住
+  const keepScrollRef = useRef({ id: '', height: 0, count: 0 })
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )
@@ -134,10 +156,51 @@ export const MessageList = ({
         stickyRef.current = false
       }
       scrollTopRef.current = el.scrollTop
+      // 滑到已加载内容的顶部，继续往前补一批
+      if (el.scrollTop < LOAD_NEAR_TOP && windowRef.current.hasMore) {
+        const { id } = windowRef.current
+        setWindowState((state) =>
+          state.id === id ? { id: state.id, count: state.count + WINDOW_STEP } : state
+        )
+      }
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
   }, [isMobile, scrollToBottom])
+
+  // 最近窗口不满两屏时自动多补一批，避免「打开像没有历史」的错觉
+  useEffect(() => {
+    if (!stickyRef.current) {
+      return
+    }
+    const scroll = scrollRef.current
+    const content = contentRef.current
+    if (!scroll || !content || hiddenCount <= 0 || content.scrollHeight >= scroll.clientHeight * 2) {
+      return
+    }
+    const timer = setTimeout(() => {
+      const { id } = windowRef.current
+      setWindowState((state) =>
+        state.id === id ? { id: state.id, count: state.count + INITIAL_WINDOW } : state
+      )
+    }, 40)
+    return () => clearTimeout(timer)
+  }, [session.id, windowCount, messages.length, hiddenCount])
+
+  // 加载更早消息后保持阅读位置：内容顶部多出的高度补进 scrollTop
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    const content = contentRef.current
+    if (!scroll || !content) {
+      return
+    }
+    const height = content.scrollHeight
+    const keep = keepScrollRef.current
+    if (keep.id === session.id && windowCount > keep.count && !stickyRef.current) {
+      scroll.scrollTop += height - keep.height
+    }
+    keepScrollRef.current = { id: session.id, height, count: windowCount }
+  }, [session.id, windowCount])
 
   const lastIndex = messages.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)
@@ -146,8 +209,10 @@ export const MessageList = ({
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
-            {messages.map((message, index) =>
-              message.role === 'user' ? (
+            {visibleMessages.map((message, offset) => {
+              // 窗口只裁显示，首尾判断仍按整段消息的绝对位置算
+              const index = hiddenCount + offset
+              return message.role === 'user' ? (
                 <UserMessage
                   key={message.id}
                   sessionId={session.id}
@@ -171,7 +236,7 @@ export const MessageList = ({
                   onSelectVersion={selectVersion}
                 />
               )
-            )}
+            })}
           </div>
         </div>
         {footer}

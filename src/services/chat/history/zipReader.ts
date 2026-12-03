@@ -1,8 +1,11 @@
 import { Inflate } from 'fflate'
+import { BackupError } from './errors.js'
+import { MANIFEST_PATH } from './paths.js'
 
 const READ_CHUNK_BYTES = 256 * 1024
 // 控制每轮同步解压的工作量；输出交给调用方保存后才继续读取。
-const INFLATE_CHUNK_BYTES = 8 * 1024
+// 256KB 在「单次同步开销」与「让出主线程的粒度」之间平衡：8KB 时一个大条目要 yield 上万次。
+const INFLATE_CHUNK_BYTES = 256 * 1024
 
 /** ZIP 结构损坏或使用了不支持的特性 */
 export class ArchiveError extends Error {
@@ -85,6 +88,39 @@ type Entry = {
   offset: number
 }
 
+/**
+ * 重新打包时最容易多出来的东西：macOS 的 __MACOSX 资源叉、.DS_Store、Windows 的 Thumbs.db，
+ * 以及「压缩到文件夹」多出的一层顶层目录。这些在语义上与导出内容无关，
+ * 原来的实现遇到任意一个就直接判定整个文件无效，于是同一个 zip 自己导得进、别人传过来就导不进。
+ */
+const NOISE_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
+
+const isNoise = (path: string) =>
+  path.split('/').some((part) => part === '__MACOSX') ||
+  NOISE_FILES.has(path.slice(path.lastIndexOf('/') + 1))
+
+/**
+ * 去掉噪音条目；若所有条目被同一层目录包着（且该层下有 manifest.json），剥掉这层前缀。
+ * 只剥一层：`a/b/manifest.json` 这种两层包裹不猜，留给后续校验报错。
+ */
+const normalizeEntries = (entries: Entry[]): Entry[] => {
+  const kept = entries.filter((entry) => !isNoise(entry.path))
+  if (kept.length === 0 || kept.some((entry) => entry.path === MANIFEST_PATH)) {
+    return kept
+  }
+  const root = kept[0].path.split('/')[0]
+  if (
+    kept.every((entry) => entry.path.startsWith(root + '/')) &&
+    kept.some((entry) => entry.path === root + '/' + MANIFEST_PATH)
+  ) {
+    for (const entry of kept) {
+      entry.path = entry.path.slice(root.length + 1)
+    }
+  }
+  // 剥完前缀变成空串的那条就是顶层目录本身，丢掉
+  return kept.filter((entry) => entry.path !== '')
+}
+
 const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: number }> => {
   if (file.size < 22) {
     invalid()
@@ -110,13 +146,17 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
     tailView.getUint16(end + 4, true) !== 0 ||
     tailView.getUint16(end + 6, true) !== 0 ||
     tailView.getUint16(end + 8, true) !== count ||
-    count === 0xffff ||
-    size === 0xffffffff ||
-    offset === 0xffffffff ||
     offset + size !== tailStart + end
   ) {
     invalid()
   }
+  // Zip64：条目数或偏移溢出，说明不是普通压缩工具写的。单列原因，提示换工具重打包。
+  if (count === 0xffff || size === 0xffffffff || offset === 0xffffffff) {
+    throw new BackupError('backupZip64')
+  }
+  // 整段中央目录一次读入：逐条 3 次小 IO，在上千条目的归档里光读目录就要几秒。
+  const directory = await readBytes(file, offset, size)
+  const view = viewOf(directory)
   const entries: Entry[] = []
   const paths = new Set<string>()
   let cursor = 0
@@ -124,18 +164,17 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
     if (cursor + 46 > size) {
       invalid()
     }
-    const view = viewOf(await readBytes(file, offset + cursor, 46))
-    if (view.getUint32(0, true) !== 0x02014b50) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) {
       invalid()
     }
-    const flags = view.getUint16(8, true)
-    const method = view.getUint16(10, true)
-    const compressedSize = view.getUint32(20, true)
-    const entrySize = view.getUint32(24, true)
-    const nameLength = view.getUint16(28, true)
-    const extraLength = view.getUint16(30, true)
-    const next = cursor + 46 + nameLength + extraLength + view.getUint16(32, true)
-    const entryOffset = view.getUint32(42, true)
+    const flags = view.getUint16(cursor + 8, true)
+    const method = view.getUint16(cursor + 10, true)
+    const compressedSize = view.getUint32(cursor + 20, true)
+    const entrySize = view.getUint32(cursor + 24, true)
+    const nameLength = view.getUint16(cursor + 28, true)
+    const extraLength = view.getUint16(cursor + 30, true)
+    const next = cursor + 46 + nameLength + extraLength + view.getUint16(cursor + 32, true)
+    const entryOffset = view.getUint32(cursor + 42, true)
     // 只允许 deflate 选项、data descriptor 与 UTF-8 标志。
     if (
       flags & ~0x80e ||
@@ -144,13 +183,14 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
       entrySize === 0xffffffff ||
       (method === 0 && compressedSize !== entrySize) ||
       entryOffset >= offset ||
-      view.getUint16(34, true) !== 0 ||
-      ((view.getUint32(38, true) >>> 16) & 0xf000) === 0xa000 ||
+      view.getUint16(cursor + 34, true) !== 0 ||
+      ((view.getUint32(cursor + 38, true) >>> 16) & 0xf000) === 0xa000 ||
       next > size
     ) {
       invalid()
     }
-    const name = await readBytes(file, offset + cursor + 46, nameLength)
+    const nameStart = cursor + 46
+    const name = directory.slice(nameStart, nameStart + nameLength)
     const path = decodePath(name, flags)
     // 目录和同名文件也不能互相覆盖。
     const identity = path.endsWith('/') ? path.slice(0, -1) : path
@@ -158,13 +198,13 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
       invalid()
     }
     paths.add(identity)
-    checkExtra(await readBytes(file, offset + cursor + 46 + nameLength, extraLength))
+    checkExtra(directory.subarray(nameStart + nameLength, nameStart + nameLength + extraLength))
     entries.push({
       path,
       name,
       flags,
       method,
-      crc: view.getUint32(16, true),
+      crc: view.getUint32(cursor + 16, true),
       compressedSize,
       size: entrySize,
       offset: entryOffset,
@@ -174,7 +214,7 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
   if (cursor !== size) {
     invalid()
   }
-  return { entries: entries.sort((a, b) => a.offset - b.offset), offset }
+  return { entries: normalizeEntries(entries.sort((a, b) => a.offset - b.offset)), offset }
 }
 
 const readEntryOffset = async (file: File, entry: Entry, boundary: number) => {
@@ -238,8 +278,14 @@ export type ArchiveEntry = {
  * 按条目在文件中的物理顺序逐条、逐块解压，跳过目录条目。
  * 调用方必须消费完当前条目的数据，再请求下一个条目。
  */
-export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
+export type ArchiveProgress = { done: number; total: number; path: string }
+
+export async function* readArchive(
+  file: File,
+  onProgress?: (progress: ArchiveProgress) => void
+): AsyncGenerator<ArchiveEntry> {
   const directory = await readDirectory(file)
+  const total = directory.entries.length
   for (const [index, entry] of directory.entries.entries()) {
     const boundary = directory.entries[index + 1]?.offset ?? directory.offset
     const start = await readEntryOffset(file, entry, boundary)
@@ -256,8 +302,10 @@ export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
         if (written > entry.size) {
           invalid()
         }
-        for (const byte of chunk) {
-          crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff]
+        // 索引循环而不是 for-of：TypedArray 的迭代器在 V8 里比直接下标慢好几倍，
+        // 而这里是每字节都要跑的热路径。
+        for (let index = 0; index < chunk.length; index++) {
+          crc = (crc >>> 8) ^ crcTable[(crc ^ chunk[index]) & 0xff]
         }
         if (chunk.length) {
           pending.push(chunk)
@@ -291,6 +339,7 @@ export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
       }
       completed = true
     }
+    onProgress?.({ done: index + 1, total, path: entry.path })
     yield { path: entry.path, size: entry.size, stream: stream() }
     if (!completed) {
       invalid()
@@ -300,11 +349,13 @@ export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
 
 /** 读出整个条目：会话 JSON 需要完整解析，图片需要识别类型后整张保存。 */
 export const readEntry = async (entry: ArchiveEntry): Promise<Blob> => {
-  const parts: Blob[] = []
+  // 之前每 8KB 造一个 Blob，再合并：一个 50MB 附件要造六千多个堆外对象。
+  // 直接收集字节数组，最后一次成型。
+  const parts: Uint8Array[] = []
   for await (const chunk of entry.stream) {
-    parts.push(new Blob([chunk as Uint8Array<ArrayBuffer>]))
+    parts.push(chunk)
   }
-  return new Blob(parts)
+  return new Blob(parts as BlobPart[])
 }
 
 /** 不需要的条目也要读完，以校验大小与 CRC。 */

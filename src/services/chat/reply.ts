@@ -4,6 +4,7 @@ import type {
   FileBlockParam,
   MessageParam,
   MessageStreamEvent,
+  MessageUsage,
   OutputBlockStart,
   TextBlockParam,
 } from '../api/types.js'
@@ -72,6 +73,24 @@ const updateBlock = (
 }
 
 /**
+ * 用量按字段合并，不整包覆盖：
+ * - input/cache 只在 message_start 报一次，message_delta 里通常没有，缺了要沿用旧值；
+ * - output_tokens 是「本次请求」的累计值，续写时要接在上一段之后（outputBase），
+ *   否则续写一次就把之前的输出量抹成新请求的量。
+ */
+const mergeUsage = (
+  base: MessageUsage | undefined,
+  patch: MessageUsage,
+  outputBase: number
+): MessageUsage => ({
+  input_tokens: patch.input_tokens || base?.input_tokens || 0,
+  cache_creation_input_tokens: patch.cache_creation_input_tokens || base?.cache_creation_input_tokens || 0,
+  cache_read_input_tokens: patch.cache_read_input_tokens || base?.cache_read_input_tokens || 0,
+  output_tokens: outputBase + (patch.output_tokens || 0),
+  server_tool_use: patch.server_tool_use ?? base?.server_tool_use,
+})
+
+/**
  * 把一个流式事件合并进回复：只追加可识别的内容块，用本次请求的临时索引映射处理增量。
  * 跳过的块不占位；续写直接追加到已有内容之后，message_delta 更新结束原因与累计用量。
  */
@@ -79,13 +98,15 @@ export const applyEvent = (
   reply: AssistantMessage,
   event: MessageStreamEvent,
   now: number,
-  blockIndexes: Map<number, number>
+  blockIndexes: Map<number, number>,
+  /** 续写时上一段已经产出的 output_tokens，新请求的输出在此基础上累加 */
+  outputBase = 0
 ): AssistantMessage => {
   const next: AssistantMessage =
     reply.status === 'streaming' ? reply : { ...reply, status: 'streaming' }
   switch (event.type) {
     case 'message_start':
-      return { ...next, usage: event.message.usage ?? next.usage }
+      return { ...next, usage: event.message.usage ? mergeUsage(next.usage, event.message.usage, outputBase) : next.usage }
     case 'content_block_start': {
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
@@ -135,7 +156,7 @@ export const applyEvent = (
         ...next,
         stopReason: event.delta.stop_reason,
         stopDetails: event.delta.stop_details,
-        usage: event.usage ?? next.usage,
+        usage: event.usage ? mergeUsage(next.usage, event.usage, outputBase) : next.usage,
       }
     default:
       return next

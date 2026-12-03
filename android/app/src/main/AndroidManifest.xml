@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <application
+        android:requestLegacyExternalStorage="true"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -19,6 +21,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 终端会话宿主：PTY 挂在这里，页面只是显示器。stopWithTask=false 让用户从
+             最近任务里划掉之后 shell 依然活着；specialUse 是 Android 14 对这类
+             长时会话服务的合规声明。 -->
+        <service
+            android:name=".terminal.TermSessionService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="terminal_session" />
+        </service>
 
         <activity
             android:name=".terminal.TerminalActivity"
@@ -41,13 +56,28 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 终端会话保活：前台服务把进程优先级提上去，切后台不会被当成可回收进程 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- WebView（Chromium）靠这个权限监听网络变化。缺了它，断一次网之后内核会一直
+         认为「无网络」，恢复网络后 fetch 依旧立刻失败，界面上就是永远「网络异常」，
+         只有重启 App 才能重新探测。 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- 存储：老系统走这套，Android 13 起被媒体权限取代 -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
+        android:maxSdkVersion="29" />
+
+    <!-- Android 11+ 读写 /sdcard 任意文件靠这个（设置里叫「所有文件访问」） -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!-- Android 13+ 的分类媒体权限 -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

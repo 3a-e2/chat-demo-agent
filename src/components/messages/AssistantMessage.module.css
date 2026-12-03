@@ -104,6 +104,13 @@
   opacity: 1;
 }
 
+/* 操作按钮右侧的用量：不跟随按钮一起淡出，始终可读 */
+.usage {
+  display: flex;
+  align-items: center;
+  padding-left: 2px;
+}
+
 .continueButton {
   margin-left: auto;
 }

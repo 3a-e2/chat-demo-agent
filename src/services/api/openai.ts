@@ -110,11 +110,19 @@ const toUsage = (raw: unknown): MessageUsage | undefined => {
   const usage = raw as {
     prompt_tokens?: number
     completion_tokens?: number
+    /** DeepSeek 直连用这两个字段报缓存命中/未命中 */
+    prompt_cache_hit_tokens?: number
+    prompt_cache_miss_tokens?: number
     prompt_tokens_details?: { cached_tokens?: number }
   }
-  const cached = usage.prompt_tokens_details?.cached_tokens ?? 0
+  // 缓存命中量：OpenAI 兼容格式放在 details.cached_tokens，DeepSeek 直连是 prompt_cache_hit_tokens
+  const cached = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0
+  // 少数中转只给 hit/miss 不给 prompt_tokens，能还原就还原，否则输入量会变成 0
+  const prompt =
+    usage.prompt_tokens ??
+    (usage.prompt_cache_hit_tokens ?? 0) + (usage.prompt_cache_miss_tokens ?? 0)
   return {
-    input_tokens: Math.max(0, (usage.prompt_tokens ?? 0) - cached),
+    input_tokens: Math.max(0, prompt - cached),
     cache_creation_input_tokens: 0,
     cache_read_input_tokens: cached,
     output_tokens: usage.completion_tokens ?? 0,
@@ -145,23 +153,51 @@ export async function* streamCustomMessage(
   signal: AbortSignal
 ): AsyncGenerator<MessageStreamEvent> {
   const messages = await toOpenAIMessages(body.system, body.messages, signal)
-  let response: Response
-  try {
-    response = await fetch(`${endpoint.baseUrl}/chat/completions`, {
+
+  // 流式默认不返回 usage，必须显式要，否则界面上 token 统计永远是 0。
+  // 少部分中转不认这个字段会直接 400，那就退一步不要用量，别为了统计把回答弄挂。
+  const send = (includeUsage: boolean) =>
+    fetch(`${endpoint.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
         Authorization: `Bearer ${endpoint.apiKey}`,
       },
-      body: JSON.stringify({ model: endpoint.model, messages, stream: true }),
+      body: JSON.stringify({
+        model: endpoint.model,
+        messages,
+        stream: true,
+        ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+      }),
       signal,
     })
+
+  let response: Response
+  try {
+    response = await send(true)
   } catch (error) {
     if (signal.aborted) {
       throw error
     }
     throw new ApiError('network', error instanceof Error ? error.message : String(error))
+  }
+
+  if (response.status === 400) {
+    const detail = await response
+      .clone()
+      .text()
+      .catch(() => '')
+    if (/stream_options|include_usage|unknown|unrecognized|unsupported|extra/i.test(detail)) {
+      try {
+        response = await send(false)
+      } catch (error) {
+        if (signal.aborted) {
+          throw error
+        }
+        throw new ApiError('network', error instanceof Error ? error.message : String(error))
+      }
+    }
   }
   if (!response.ok) {
     throw await readError(response)

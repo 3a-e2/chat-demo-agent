@@ -31,8 +31,13 @@ declare const styles: {
   readonly "mobileConfirm": string;
   readonly "importConfirm": string;
   readonly "importConfirmText": string;
+  readonly "importProgress": string;
+  readonly "importProgressText": string;
+  readonly "importProgressTrack": string;
+  readonly "importProgressBar": string;
   readonly "deleteConfirm": string;
   readonly "deleteActions": string;
+  readonly "aboutLink": string;
 };
 export = styles;
 

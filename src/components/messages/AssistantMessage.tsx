@@ -11,6 +11,7 @@ import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
 import { exportChat, exportMessage } from '../../services/chat/export.js'
+import { toUsageTotals } from '../../services/chat/usage.js'
 import { Menu } from '../base/Menu.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
@@ -23,6 +24,7 @@ import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js
 import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
+import { UsageStats } from './UsageStats.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -62,6 +64,8 @@ export const AssistantMessage = memo(function AssistantMessage({
     .join('\n\n')
   const copyText = responseText || notice?.text
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
+  // 本条回答的用量（续写后为累计值），常显在操作按钮旁
+  const usage = toUsageTotals(message.usage)
   const summaryEntry = `${message.id}-summary`
   return (
     <div className={styles.message}>
@@ -198,6 +202,9 @@ export const AssistantMessage = memo(function AssistantMessage({
                 />
               )}
             </Menu>
+          </div>
+          <div className={styles.usage}>
+            <UsageStats totals={usage} />
           </div>
           {isLast && canContinueReply(message) ? (
             <Button

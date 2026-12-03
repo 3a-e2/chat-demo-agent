@@ -7,8 +7,8 @@ android {
         applicationId "com.deepseek.web"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "2.0.0"
+        versionCode 13
+        versionName "2.1.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -21,6 +21,11 @@ android {
             // 必须解压到 lib 目录：proot 要被 exec，不能只留在 APK 里
             useLegacyPackaging = true
         }
+    }
+    androidResources {
+        // 内置 rootfs 本身已是 gzip，后缀改成 .bin 是为了躲开 aapt 的自动解压；
+        // 这里再声明不压缩，解包时 AssetManager.openFd 拿得到长度，进度条才好画
+        noCompress += 'bin'
     }
     // 正式签名口令：android/keystore.properties（已被 git 忽略）
     // 若有环境变量 RELEASE_STORE_PASSWORD 则优先使用，便于 CI 注入

@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
- * 给 Agent 用的真机执行桥：把一条命令丢进 Alpine（proot）里跑，拿回 stdout/stderr/退出码。
+ * 给 Agent 用的真机执行桥：把一条命令丢进 Ubuntu（proot）里跑，拿回 stdout/stderr/退出码。
  *
  * 和终端页复用同一套 rootfs 与 proot 参数，区别只是这里不接 PTY——
  * 一次性命令不需要终端，拿到完整输出更重要，免得 Agent 还要去解析 ANSI 控制字符。
@@ -58,7 +58,7 @@ public class ShellExecutorPlugin extends Plugin {
         long startedAt = System.currentTimeMillis();
         Context ctx = getContext();
         if (!RootfsManager.isInstalled(ctx)) {
-            JSObject ret = error("还没有 Linux 环境，先打开终端装一次 Alpine", 127);
+            JSObject ret = error("还没有 Linux 环境，先打开终端装一次 Ubuntu", 127);
             ret.put("durationMs", 0);
             return ret;
         }
@@ -97,11 +97,9 @@ public class ShellExecutorPlugin extends Plugin {
         args.add("/sys");
         args.add("-b");
         args.add("/dev/urandom:/dev/random");
-        // 共享存储总是借进去：Agent 读手机文件不需要额外授权，写仍然受系统权限限制
+        // 只把共享存储挂到 /sdcard，手机根 / 是只读分区，挂进去只会满屏 Permission denied
         args.add("-b");
         args.add("/storage/emulated/0:/sdcard");
-        args.add("-b");
-        args.add("/storage/emulated/0:/storage/emulated/0");
         args.add("-w");
         args.add(workDir);
         args.add("/usr/bin/env");
@@ -110,7 +108,7 @@ public class ShellExecutorPlugin extends Plugin {
         args.add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
         args.add("TERM=dumb");
         args.add("LANG=C.UTF-8");
-        args.add("/bin/sh");
+        args.add("/bin/bash");
         args.add("-c");
         args.add(command);
 
@@ -175,6 +173,10 @@ public class ShellExecutorPlugin extends Plugin {
     }
 
     /** 读干一条流；输出封顶，避免某条命令把内存刷爆 */
+    /** ls 在 proot + FUSE 挂载点上的固定噪音行 */
+    private static final Pattern FUSE_NOISE =
+            Pattern.compile("^ls: cannot access '.*': Not a directory$");
+
     private static final class Drain extends Thread {
         private final InputStream in;
         private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -201,11 +203,35 @@ public class ShellExecutorPlugin extends Plugin {
         }
 
         String text() {
-            String text = buffer.toString();
+            String text = dropFuseNoise(buffer.toString());
             if (buffer.size() >= MAX_OUTPUT) {
                 text += "\n…（输出已截断）";
             }
             return text;
+        }
+
+        /**
+         * proot 在 /sdcard 这类 FUSE 挂载点上 stat 会失败，ls 会给每个条目刷一行
+         * "ls: cannot access 'xxx': Not a directory"。这是环境毛病，不是命令本身出错，
+         * 塞给模型只会白烧 token，还可能让它误判磁盘状态，发回去之前先剔掉。
+         */
+        private static String dropFuseNoise(String text) {
+            if (text.indexOf("Not a directory") < 0) {
+                return text;
+            }
+            StringBuilder kept = new StringBuilder(text.length());
+            int start = 0;
+            while (start < text.length()) {
+                int end = text.indexOf('\n', start);
+                String line = end < 0 ? text.substring(start) : text.substring(start, end);
+                if (!FUSE_NOISE.matcher(line).matches()) {
+                    kept.append(line);
+                    if (end >= 0) kept.append('\n');
+                }
+                if (end < 0) break;
+                start = end + 1;
+            }
+            return kept.toString();
         }
     }
 }

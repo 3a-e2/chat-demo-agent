@@ -76,6 +76,35 @@ export const App = () => {
     ensureApiKey()
   }, [])
 
+  // 首屏加载态：会话正在读取时复用它，避免整块白屏
+  const loadingView = (
+    <div className={styles.loadingView}>
+      {isMobile ? <MobileHeader /> : null}
+      <div className={styles.loadingState} role="status" aria-live="polite">
+        <span>
+          {(!ready ? initError : sessionLoadError)
+            ? t(!ready ? 'sessionListLoadFailed' : 'sessionLoadFailed')
+            : t('sessionLoading')}
+        </span>
+        {(!ready ? initError : sessionLoadError) ? (
+          <Button
+            variant="outlined"
+            size="m"
+            onClick={() => {
+              if (!ready) {
+                void initChat()
+              } else if (activeId !== null) {
+                selectSession(activeId)
+              }
+            }}
+          >
+            {t('retry')}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+
   return (
     <>
       <div ref={frameRef} className={styles.frame}>
@@ -96,32 +125,15 @@ export const App = () => {
           ) : null}
           <div className={styles.content}>
             {siderCollapsed ? <CollapsedSider /> : null}
-            {!ready || (activeId !== null && !session) ? (
-              <div className={styles.loadingView}>
-                {isMobile ? <MobileHeader /> : null}
-                <div className={styles.loadingState} role="status" aria-live="polite">
-                  <span>
-                    {(!ready ? initError : sessionLoadError)
-                      ? t(!ready ? 'sessionListLoadFailed' : 'sessionLoadFailed')
-                      : t('sessionLoading')}
-                  </span>
-                  {(!ready ? initError : sessionLoadError) ? (
-                    <Button
-                      variant="outlined"
-                      size="m"
-                      onClick={() => {
-                        if (!ready) {
-                          void initChat()
-                        } else if (activeId !== null) {
-                          selectSession(activeId)
-                        }
-                      }}
-                    >
-                      {t('retry')}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
+            {!ready || (activeId !== null && !session && sessionLoadError) ? (
+              loadingView
+            ) : activeId !== null && !session ? (
+              // 消息还没读完：先用空壳把顶栏和输入框渲染出来，正文随后补上
+              <SessionView
+                session={{ id: activeId, title: '', createdAt: 0, updatedAt: 0, messages: [] }}
+                streaming={streaming}
+                siderCollapsed={siderCollapsed}
+              />
             ) : session ? (
               <SessionView
                 session={session}

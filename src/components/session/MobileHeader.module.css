@@ -7,13 +7,26 @@
   padding: 12px 10px 4px;
 }
 
-.title {
+.titleGroup {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
   min-width: 0;
   margin: 0 12px;
+}
+
+.title {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   font: var(--dsw-font-s-strong-14);
   color: var(--dsw-alias-label-primary);
+}
+
+.usage {
+  display: flex;
+  justify-content: flex-end;
+  overflow: hidden;
 }

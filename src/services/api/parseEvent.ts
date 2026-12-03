@@ -1,6 +1,7 @@
 import type {
   ContentBlockDelta,
   MessageStreamEvent,
+  MessageUsage,
   OutputBlockStart,
   TextCitation,
 } from './types.js'
@@ -176,11 +177,45 @@ const readDelta = (value: unknown): ContentBlockDelta | null => {
   }
 }
 
-const isUsage = (value: unknown) =>
-  isRecord(value) &&
-  ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].every(
-    (key) => typeof value[key] === 'number' && Number.isFinite(value[key])
-  )
+const USAGE_KEYS = [
+  'input_tokens',
+  'cache_creation_input_tokens',
+  'cache_read_input_tokens',
+  'output_tokens',
+] as const
+
+/**
+ * 用量宽容读取：官方 message_delta 只回 output_tokens，不少中转更省，四个字段给不全。
+ * 只要有一个合法数字就收下，缺的补 0——否则整条用量会被当成无效丢掉，界面就永远显示不出 token。
+ */
+const readUsage = (value: unknown): MessageUsage | null => {
+  if (!isRecord(value)) {
+    return null
+  }
+  const usage: MessageUsage = {
+    input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    output_tokens: 0,
+  }
+  let seen = false
+  for (const key of USAGE_KEYS) {
+    const raw = value[key]
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+      usage[key] = raw
+      seen = true
+    }
+  }
+  const toolUse = value.server_tool_use
+  if (isRecord(toolUse)) {
+    const web = toolUse.web_search_requests
+    const tool = toolUse.tool_search
+    if (typeof web === 'number' && typeof tool === 'number') {
+      usage.server_tool_use = { web_search_requests: web, tool_search: tool }
+    }
+  }
+  return seen ? usage : null
+}
 
 /** 未识别或无法安全消费的事件静默丢弃，不影响后续有效内容与正常结束。 */
 export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
@@ -196,7 +231,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
         ...value,
         message: {
           ...value.message,
-          usage: isUsage(value.message.usage) ? value.message.usage : undefined,
+          usage: readUsage(value.message.usage) ?? undefined,
         },
       } as MessageStreamEvent
     case 'content_block_start': {
@@ -231,7 +266,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
           ...value.delta,
           title: isOptionalString(value.delta.title) ? value.delta.title : undefined,
         },
-        usage: isUsage(value.usage) ? value.usage : undefined,
+        usage: readUsage(value.usage) ?? undefined,
       } as MessageStreamEvent
     case 'message_stop':
       break
