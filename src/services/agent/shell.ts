@@ -236,7 +236,10 @@ const nativeShell = async (
   if (options?.signal?.aborted) {
     throw abortError()
   }
-  const result = await plugin.execute!(request)
+  if (!plugin.execute) {
+    throw new Error('原生 shell 桥未实现 execute 方法')
+  }
+  const result = await plugin.execute(request)
   return {
     exitCode: result.exitCode ?? 0,
     stdout: clip(result.stdout ?? ''),

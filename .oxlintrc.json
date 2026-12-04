@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "import", "react"],
+  "ignorePatterns": ["**/*.d.ts"],
   "categories": {
     "correctness": "off"
   },
