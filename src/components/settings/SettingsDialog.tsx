@@ -3,6 +3,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import {
   IconDarkOutline16,
   IconDataOutline16,
+  IconInfoOutline16,
   IconDownloadOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
@@ -56,7 +57,16 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
   },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
   { value: 'custom', label: 'settingDialogAsideCustomOptionLabel', icon: <IconLinkOutline16 /> },
+  { value: 'about', label: 'aboutSectionLabel', icon: <IconInfoOutline16 /> },
 ]
+
+/** 关于页的静态信息；联系方式直接改这里。 */
+const ABOUT = {
+  author: '3a-e2',
+  repository: 'https://github.com/3a-e2/chat-demo-agent/',
+  contact: 'QQ：1817607408 / 3995216526',
+  contactEmail: '1817607408@qq.com',
+}
 
 const SettingsContent = () => {
   const t = useTranslate()
@@ -107,6 +117,8 @@ const SettingsContent = () => {
             </>
           ) : section === 'custom' ? (
             <CustomApiSection />
+          ) : section === 'about' ? (
+            <AboutSection />
           ) : (
             <>
               <ApiKeyField editor={apiKeyEditor} />
@@ -320,13 +332,12 @@ const TtsVoiceSetting = () => {
   )
 }
 
-/** 覆盖导入的二次确认，叠在设置弹窗上 */
-const ImportConfirm = ({
-  historyImport,
-}: {
-  historyImport: ReturnType<typeof useHistoryImport>
-}) => {
+/** 覆盖导入的二次确认，叠在设置弹窗上：导入期间原地显示进度，失败就地显示原因 */
+const ImportConfirm = ({ historyImport }: { historyImport: ReturnType<typeof useHistoryImport> }) => {
   const t = useTranslate()
+  const { busy, progress, status, forceable } = historyImport
+  const percent = progress && progress.total > 0 ? (progress.done / progress.total) * 100 : 0
+
   return (
     <Modal
       title={t('historyImportConfirmTitle')}
@@ -334,16 +345,44 @@ const ImportConfirm = ({
       onClose={historyImport.cancel}
       footer={
         <>
-          <Button variant="outlined" size="m" autoFocus onClick={historyImport.cancel}>
+          <Button variant="outlined" size="m" autoFocus disabled={busy} onClick={historyImport.cancel}>
             {t('cancel')}
           </Button>
-          <Button variant="dangerOutlined" size="m" onClick={() => void historyImport.confirm()}>
-            {t('historyImportConfirm')}
+          {forceable ? (
+            <Button variant="dangerOutlined" size="m" onClick={() => void historyImport.force()}>
+              {t('historyImportForce')}
+            </Button>
+          ) : null}
+          <Button
+            variant="dangerOutlined"
+            size="m"
+            disabled={busy || forceable}
+            onClick={() => void historyImport.confirm()}
+          >
+            {busy ? t('historyImportRunning') : t('historyImportConfirm')}
           </Button>
         </>
       }
     >
       <div className={styles.importConfirmText}>{t('historyImportConfirmDescription')}</div>
+      {busy ? (
+        <div className={styles.importProgress}>
+          <div className={styles.importProgressText}>
+            {progress && progress.total > 0
+              ? t('historyImportProgress', { done: progress.done, total: progress.total })
+              : t('historyImportPreparing')}
+          </div>
+          <div className={styles.importProgressTrack}>
+            <div className={styles.importProgressBar} style={{ width: `${percent}%` }} />
+          </div>
+        </div>
+      ) : null}
+      {status?.error ? (
+        <div className={clsx(styles.importProgressText, styles.error)}>{t(status.key, status.params)}</div>
+      ) : null}
+      {forceable ? (
+        <div className={styles.importProgressText}>{t('historyImportForceHint')}</div>
+      ) : null}
     </Modal>
   )
 }
@@ -411,6 +450,53 @@ const errorStatus = (key: TranslationKey, error: unknown): Status => ({
   error: true,
 })
 
+/** 关于：作者、仓库、联系方式；链接用 a 标签，保证可右键复制、可中键新标签页打开。 */
+const AboutSection = () => {
+  const t = useTranslate()
+  const [copied, setCopied] = useState(false)
+  const copyContact = async () => {
+    try {
+      await navigator.clipboard.writeText(ABOUT.contactEmail)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      showToast({ key: 'copyFailed', type: 'error' })
+    }
+  }
+  return (
+    <>
+      <SettingCell
+        label={t('aboutRepositoryLabel')}
+        description={ABOUT.repository}
+        status={null}
+        action={
+          <a
+            className={clsx(styles.cellButton, styles.aboutLink)}
+            href={ABOUT.repository}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {t('aboutOpenLink')}
+          </a>
+        }
+      />
+      <SettingCell
+        label={t('aboutContactLabel')}
+        description={t('aboutContactDetail', {
+          email: ABOUT.contactEmail,
+          qq: '1817607408 / 3995216526',
+        })}
+        status={null}
+        action={
+          <Button variant="outlined" size="s" className={styles.cellButton} onClick={copyContact}>
+            {copied ? t('copied') : t('copy')}
+          </Button>
+        }
+      />
+    </>
+  )
+}
+
 const SettingCell = ({
   label,
   description,
@@ -442,35 +528,73 @@ const SettingCell = ({
   )
 }
 
-/** 选文件后先提示覆盖；确认后才检查文件并执行导入，任何错误都提示导入失败。 */
+/** 选文件后先提示覆盖；确认后执行导入，期间显示条目进度，失败时留在弹窗里给出原因。 */
 const useHistoryImport = () => {
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [status, setStatus] = useState<Status>(null)
+  /** 版本或结构对不上时，允许用户选择继续读（跳过读不懂的会话） */
+  const [forceable, setForceable] = useState(false)
   const importing = useRef(false)
 
-  const confirm = async () => {
+  const run = async (lenient: boolean) => {
     if (!file || importing.current) {
       return
     }
     importing.current = true
-    setFile(null)
     setBusy(true)
+    setForceable(false)
     setStatus(null)
+    setProgress({ done: 0, total: 0 })
     try {
-      const count = await importHistory(file)
-      setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
+      const { count, skipped } = await importHistory(file, { lenient, onProgress: setProgress })
+      setFile(null)
+      setStatus(
+        skipped
+          ? { key: 'historyImportPartial', params: { count, skipped } }
+          : { key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } }
+      )
     } catch (error) {
-      // 四种原因（不是 ZIP / 内容损坏 / 版本无效 / 版本过新）原来都挤成同一句
-      // 「格式错误，请重新导出」，用户照做也没用。BackupError 自带具体 key，直接用它。
-      setStatus({ key: error instanceof BackupError ? error.key : 'historyImportFailed', error: true })
+      const key = error instanceof BackupError ? error.key : 'historyImportFailed'
+      setStatus({ key, error: true })
+      if (
+        !lenient &&
+        (key === 'backupInvalidVersion' ||
+          key === 'backupNewerVersion' ||
+          key === 'backupIncomplete')
+      ) {
+        setForceable(true)
+      } else {
+        setFile(null)
+      }
     } finally {
       importing.current = false
       setBusy(false)
+      setProgress(null)
     }
   }
 
-  return { file, busy, status, select: setFile, cancel: () => setFile(null), confirm }
+  return {
+    file,
+    busy,
+    progress,
+    status,
+    forceable,
+    select: (next: File) => {
+      setForceable(false)
+      setStatus(null)
+      setFile(next)
+    },
+    cancel: () => {
+      if (!importing.current) {
+        setForceable(false)
+        setFile(null)
+      }
+    },
+    confirm: () => run(false),
+    force: () => run(true),
+  }
 }
 
 /** 导入 = 覆盖：用选中文件替换本地全部会话与附件。 */

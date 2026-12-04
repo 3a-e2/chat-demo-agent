@@ -1,6 +1,8 @@
 package com.deepseek.web.terminal;
 
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
+import android.content.res.AssetManager;
 import android.os.Build;
 import android.system.Os;
 
@@ -8,24 +10,171 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 
 /**
- * Alpine 的 minirootfs 管理：下载、解包、写入最小可用配置。
+ * Ubuntu base rootfs 管理：从 APK 内置包释放、解包、写入最小可用配置。
  *
- * 为什么是 Alpine 而不是 Termux 的 bootstrap：Termux 那套 deb 里所有二进制的
- * rpath 和解释器都写死了 /data/data/com.termux/files/usr，我们的包名不是这个，
- * 前缀对不上根本跑不起来。Alpine 的 minirootfs 是自包含的（busybox + apk + musl），
- * 交给 proot 做路径重映射，`apk add` 就是真的包管理器。
+ * 为什么是 Ubuntu base 而不是 Alpine minirootfs：Alpine 只有 4MB，但 musl 对上
+ * 主流 Linux 二进制（glibc 编译的、带 .so 依赖的）基本不通，包生态也小一圈。
+ * Ubuntu base 29MB，换来的是 glibc 2.39 + apt 全套 universe，装上就能跑常见程序。
+ * 交给 proot 做路径重映射，`apt install` 就是真的包管理器。
  */
 final class RootfsManager {
 
-    private static final String VERSION = "3.20.10";
+    static final String VERSION = "24.04.5";
+
+    /**
+     * 随 APK 打包的 rootfs（assets 根目录）。全流程唯一来源，没有下载、没有网兜底。
+     * 后缀故意用 .bin：aapt 见到 .gz 会自动解压并把名字改成 .tar，包会凭空多 5M。
+     */
+    private static final String ASSET_ROOTFS = "ubuntu-rootfs.bin";
 
     private RootfsManager() {
     }
+
+    /**
+     * 预加载库：都走 LD_PRELOAD 挂进 guest，谁也不改 rootfs。
+     *   libnostatx.so —— proot 5.1.107 不翻译 statx，让它返回 ENOSYS，逼 glibc 退回
+     *                    newfstatat（那个 proot 翻译），否则 ls -l 满屏问号、目录报 ENOTDIR。
+     *   libgrfix.so   —— getgrgid 垫片，未知 gid 合成 "android_g<N>"，
+     *                    消掉 groups/id 的 "cannot find name for group ID 20281"。
+     * 按设备真实 ABI 挑目录，只把存在的、能加载的库写进 LD_PRELOAD —— 少一个都别放，
+     * 预加载里混进加载不了的库会让整个 shell 起不来。
+     */
+    static java.util.List<File> preloadLibs(Context ctx) {
+        java.util.List<File> out = new java.util.ArrayList<>();
+        String abi = null;
+        for (String a : Build.SUPPORTED_ABIS) {
+            try {
+                String[] names = ctx.getAssets().list("preload/" + a);
+                if (names != null && names.length > 0) {
+                    abi = a;
+                    break;
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        if (abi == null) return out;
+        File dir = new File(ctx.getFilesDir(), "preload/" + abi);
+        if (!dir.isDirectory() && !dir.mkdirs()) return out;
+        try {
+            String[] names = ctx.getAssets().list("preload/" + abi);
+            if (names == null) return out;
+            for (String n : names) {
+                if (!n.endsWith(".so")) continue;
+                try (InputStream in = ctx.getAssets().open("preload/" + abi + "/" + n)) {
+                    File f = new File(dir, n);
+                    try (FileOutputStream os = new FileOutputStream(f)) {
+                        byte[] buf = new byte[8192];
+                        int k;
+                        while ((k = in.read(buf)) > 0) os.write(buf, 0, k);
+                    }
+                    f.setReadable(true, false);
+                    out.add(f);
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return out;
+    }
+
+    /** proot 的 -b 目标必须真实存在，否则绑定失败；/sdcard 这些打包时是没有的。 */
+    static void prepareMountPoints(File rootfs) {
+        for (String d : new String[]{"sdcard", "storage", "mnt", "dev/shm"}) {
+            File f = new File(rootfs, d);
+            if (!f.isDirectory()) //noinspection ResultOfMethodCallIgnored
+                f.mkdirs();
+        }
+    }
+
+    /**
+     * 把宿主的 supplementary gid 补进 /etc/group。
+     * Android 应用进程带着 3003(inet)/9997(everybody)/app 专属 gid 进来，-0 只伪造 uid，
+     * gid 是原样透传的，bash 一启动就刷 “cannot find name for group ID 3003”。
+     */
+    static void ensureGroupNames(Context ctx) {
+        try {
+            File group = new File(rootfsDir(ctx), "etc/group");
+            if (!group.isFile()) return;
+            int[] gids = readGroupIds();
+            if (gids == null || gids.length == 0) return;
+            java.util.Set<Integer> have = new java.util.HashSet<>();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(group))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    int c1 = line.indexOf(':');
+                    int c2 = c1 < 0 ? -1 : line.indexOf(':', c1 + 1);
+                    if (c2 > c1) {
+                        try {
+                            have.add(Integer.parseInt(line.substring(c1 + 1, c2).trim()));
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int gid : gids) {
+                if (have.contains(gid)) continue;
+                have.add(gid);
+                sb.append("android_g").append(gid).append(":x:").append(gid).append(":\n");
+            }
+            if (sb.length() > 0) {
+                try (java.io.FileWriter w = new java.io.FileWriter(group, true)) {
+                    w.write(sb.toString());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** android.system.Os 没有 getgroups()，直接读 /proc/self/status 的 Groups 行。 */
+    private static int[] readGroupIds() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.FileReader("/proc/self/status"))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (!line.startsWith("Groups:")) continue;
+                String[] parts = line.substring(7).trim().split("\\s+");
+                int[] out = new int[parts.length];
+                for (int i = 0; i < parts.length; i++) out[i] = Integer.parseInt(parts[i]);
+                return out;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** guest 里缺 DNS/hosts，apt 连域名会直接失败；只补缺的，用户改过的不动。 */
+    static void prepareNetwork(File rootfs) {
+        File etc = new File(rootfs, "etc");
+        if (!etc.isDirectory()) return;
+        File resolv = new File(etc, "resolv.conf");
+        if (!resolv.isFile() || resolv.length() == 0) {
+            // 可能是指向 ../run/systemd/resolve/... 的坏链接，delete 删的是链接本身
+            //noinspection ResultOfMethodCallIgnored
+            resolv.delete();
+            writeText(resolv, "nameserver 223.5.5.5\nnameserver 1.1.1.1\n");
+        }
+        File hosts = new File(etc, "hosts");
+        if (!hosts.isFile() || hosts.length() == 0) {
+            writeText(hosts, "127.0.0.1 localhost\n::1 localhost\n");
+        }
+        File mtab = new File(etc, "mtab");
+        if (!mtab.exists()) {
+            try {
+                Os.symlink("/proc/mounts", mtab.getAbsolutePath());
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void writeText(File f, String text) {
+        try (java.io.FileWriter w = new java.io.FileWriter(f, false)) {
+            w.write(text);
+        } catch (Exception ignored) {
+        }
+    }
+
 
     interface Progress {
         void onStatus(String text);
@@ -34,7 +183,7 @@ final class RootfsManager {
     }
 
     static File rootfsDir(Context ctx) {
-        return new File(ctx.getFilesDir(), "alpine");
+        return new File(ctx.getFilesDir(), "ubuntu");
     }
 
     /** 装完才会写这个标记；半成品解包绝不会留下它。 */
@@ -47,11 +196,27 @@ final class RootfsManager {
      */
     static boolean isInstalled(Context ctx) {
         File rootfs = rootfsDir(ctx);
-        return new File(rootfs, MARKER).exists()
-                && new File(rootfs, "bin/busybox").exists()
-                && new File(rootfs, "sbin/apk").exists()
-                && new File(rootfs, "usr/bin/env").exists()
-                && new File(rootfs, "usr/bin/sh").exists();
+        return present(new File(rootfs, MARKER))
+                && present(new File(rootfs, "usr/bin/apt"))
+                && present(new File(rootfs, "bin/sh"))
+                && present(new File(rootfs, "usr/bin/env"))
+                && present(new File(rootfs, "usr/lib/aarch64-linux-gnu/libc.so.6"));
+    }
+
+    /**
+     * 关键路径是否存在。注意不能用 File.exists()：
+     * Ubuntu base 里 bin 本身就是指向 usr/bin 的软链接，bin/sh 还再跳一层 dash；
+     * 这些链接的最终目标只有进了 proot 才有意义，在宿主上看一眼就判残缺会误杀。
+     */
+    private static boolean present(File f) {
+        if (f.exists()) {
+            return true;
+        }
+        try {
+            return Os.lstat(f.getAbsolutePath()) != null;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 上次装到一半留下的残骸：目录在、但没装完。 */
@@ -60,50 +225,71 @@ final class RootfsManager {
         return rootfs.exists() && !isInstalled(ctx);
     }
 
-    /** 主 ABI 决定下哪个 rootfs。 */
-    private static String alpineArch() {
-        String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
-        switch (abi) {
-            case "armeabi-v7a":
-            case "armeabi":
-                return "armv7";
-            case "x86_64":
-                return "x86_64";
-            case "x86":
-                return "x86";
-            case "arm64-v8a":
-            default:
-                return "aarch64";
+    /** APK 里到底有没有这块内置包：有就一定能装，没有就是打包出了问题。 */
+    private static boolean hasEmbedded(Context ctx) {
+        try (InputStream in = ctx.getAssets().open(ASSET_ROOTFS)) {
+            return in.read() >= 0;
+        } catch (IOException e) {
+            return false;
         }
     }
 
-    private static String downloadUrl() {
-        String arch = alpineArch();
-        return "https://dl-cdn.alpinelinux.org/alpine/v" + VERSION.substring(0, 4)
-                + "/releases/" + arch + "/alpine-minirootfs-" + VERSION + "-" + arch + ".tar.gz";
+    /** 从 assets 拷到 cache：解包器只吃 File，且失败时能整份删掉重来。 */
+    private static void copyAsset(Context ctx, String name, File dest, Progress cb) throws IOException {
+        AssetManager am = ctx.getAssets();
+        long total = -1;
+        try (AssetFileDescriptor fd = am.openFd(name)) {
+            total = fd.getLength();
+        } catch (IOException ignored) {
+            // 未压缩但没被 aapt 索引时拿不到长度，进度条就按拷贝量估算
+        }
+        try (InputStream in = am.open(name);
+             FileOutputStream out = new FileOutputStream(dest)) {
+            byte[] buf = new byte[64 * 1024];
+            long done = 0;
+            int last = -1;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                done += n;
+                if (total > 0) {
+                    int p = (int) (done * 25 / total);
+                    if (p != last) {
+                        last = p;
+                        cb.onPercent(p);
+                    }
+                }
+            }
+            out.flush();
+            out.getFD().sync();
+        }
     }
+
 
     static void install(Context ctx, Progress cb) throws Exception {
         File rootfs = rootfsDir(ctx);
-        File cache = new File(ctx.getCacheDir(), "alpine-rootfs.tar.gz");
+        File cache = new File(ctx.getCacheDir(), "ubuntu-rootfs.tar.gz");
+        // 老版本装的是 Alpine：名字不同不会被覆盖，留着白占几十兆
+        deleteRecursive(new File(ctx.getFilesDir(), "alpine"));
+        //noinspection ResultOfMethodCallIgnored
+        new File(ctx.getCacheDir(), "alpine-rootfs.tar.gz").delete();
         // 先摘标记：从这一刻起即使被杀，下次也一定会走修复流程
         //noinspection ResultOfMethodCallIgnored
         new File(rootfs, MARKER).delete();
 
-        // 1. 下载。若上次已经下完只是解包被打断，cache 仍完好，直接复用，不必重下
-        if (isGzipComplete(cache)) {
-            cb.onStatus("复用上次已下载的安装包…");
-            cb.onPercent(0);
-        } else {
+        // 1. 唯一来源：APK 内置包。不联网、不下载、不复用旧的残缺 cache
+        if (!hasEmbedded(ctx)) {
+            throw new IOException("APK 内缺少 assets/" + ASSET_ROOTFS + "，请重新安装完整包");
+        }
+        cb.onStatus("正在释放内置 Ubuntu " + VERSION + "…");
+        cb.onPercent(0);
+        //noinspection ResultOfMethodCallIgnored
+        cache.delete();
+        copyAsset(ctx, ASSET_ROOTFS, cache, cb);
+        if (!isGzipComplete(cache)) {
             //noinspection ResultOfMethodCallIgnored
             cache.delete();
-            cb.onStatus("正在下载 Alpine " + VERSION + "…");
-            download(downloadUrl(), cache, cb);
-            if (!isGzipComplete(cache)) {
-                //noinspection ResultOfMethodCallIgnored
-                cache.delete();
-                throw new IOException("安装包校验失败（可能传输被截断），请重试");
-            }
+            throw new IOException("内置包解压校验失败，请重新安装 APK");
         }
 
         // 2. 清掉旧 rootfs 再解包
@@ -134,18 +320,25 @@ final class RootfsManager {
             });
 
             // 2.5 解包完整性校验：缺关键文件说明包残缺或解包失败
-            if (!new File(rootfs, "bin/busybox").exists() || !new File(rootfs, "usr/bin/env").exists()) {
-                throw new IOException("解包后缺少关键文件，rootfs 不完整，请重试");
+            final String[] keys = {"usr/bin/apt", "bin/sh", "usr/bin/env",
+                    "usr/lib/aarch64-linux-gnu/libc.so.6"};
+            StringBuilder missing = new StringBuilder();
+            for (String k : keys) {
+                if (!present(new File(rootfs, k))) {
+                    missing.append(missing.length() == 0 ? "" : "、").append(k);
+                }
+            }
+            if (missing.length() > 0) {
+                throw new IOException("解包后缺少 " + missing + "，rootfs 不完整");
             }
 
-            // 3. 最小配置：DNS（Android 没有 /etc/resolv.conf 可用）、apk 源走 http 以免缺 CA
+            // 3. 最小配置：DNS（Android 没有 /etc/resolv.conf 可用）
             cb.onStatus("正在写入基础配置…");
             write(new File(rootfs, "etc/resolv.conf"),
                     "nameserver 223.5.5.5\nnameserver 8.8.8.8\nnameserver 1.1.1.1\n");
-            write(new File(rootfs, "etc/apk/repositories"),
-                    "http://dl-cdn.alpinelinux.org/alpine/v" + VERSION.substring(0, 4) + "/main\n"
-                            + "http://dl-cdn.alpinelinux.org/alpine/v" + VERSION.substring(0, 4) + "/community\n");
-            write(new File(rootfs, "etc/hostname"), "alpine\n");
+            // apt 源不用管：base 镜像自带 ports.ubuntu.com（arm64 走 ports，不是 archive）
+            new File(rootfs, "etc/apt/sources.list.d").mkdirs();
+            write(new File(rootfs, "etc/hostname"), "ubuntu\n");
             new File(rootfs, "root").mkdirs();
             new File(rootfs, "tmp").mkdirs();
         } catch (Exception e) {
@@ -158,7 +351,7 @@ final class RootfsManager {
         write(new File(rootfs, MARKER), VERSION + "\n");
         if (!isInstalled(ctx)) {
             deleteRecursive(rootfs);
-            throw new IOException("环境自检未通过（缺少 usr/bin/env 等关键文件），请重试");
+            throw new IOException("环境自检未通过（apt / libc 缺失），请重试");
         }
 
         //noinspection ResultOfMethodCallIgnored
@@ -167,88 +360,6 @@ final class RootfsManager {
         cb.onStatus("完成");
     }
 
-    /**
-     * 带断点续传的下载。实测这个 CDN 经常在传了一半时直接掐连接
-     * （我这边 4MB 的包被截断过三次），所以必须支持 Range 续传并校验总长，
-     * 否则解包会拿到残缺的 tar.gz。
-     */
-    private static void download(String urlStr, File dest, Progress cb) throws Exception {
-        long total = -1;
-        int lastPct = -1;
-
-        for (int attempt = 0; attempt < 12; attempt++) {
-            long have = dest.exists() ? dest.length() : 0;
-            if (total > 0 && have >= total) break;
-
-            HttpURLConnection conn = null;
-            try {
-                conn = (HttpURLConnection) new URL(urlStr).openConnection();
-                conn.setConnectTimeout(20000);
-                conn.setReadTimeout(30000);
-                conn.setInstanceFollowRedirects(true);
-                conn.setRequestProperty("User-Agent", "DeepSeekTerminal/1.0");
-                if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-");
-
-                int code = conn.getResponseCode();
-                if (code != 200 && code != 206) throw new IOException("HTTP " + code);
-                if (code == 200) {
-                    // 服务器不认 Range，只能从头来
-                    have = 0;
-                    //noinspection ResultOfMethodCallIgnored
-                    dest.delete();
-                }
-                long len = conn.getContentLength();
-                if (len > 0) total = have + len;
-
-                try (InputStream in = conn.getInputStream();
-                     OutputStream out = new FileOutputStream(dest, have > 0)) {
-                    byte[] buf = new byte[64 * 1024];
-                    long done = have;
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                        done += n;
-                        if (total > 0) {
-                            int pct = (int) (done * 100 / total);
-                            if (pct != lastPct) {
-                                lastPct = pct;
-                                cb.onPercent(pct);
-                            }
-                        }
-                    }
-                }
-                // 读干净了但长度不够，说明是被掐断的，继续下一轮续传
-                if (total <= 0 || dest.length() >= total) break;
-                cb.onStatus("下载中断，正在续传…");
-            } catch (IOException e) {
-                if (attempt == 11) throw e;
-                if (dest.exists() && dest.length() == 0) {
-                    //noinspection ResultOfMethodCallIgnored
-                    dest.delete();
-                }
-                cb.onStatus("网络抖动，正在重试…");
-                try {
-                    Thread.sleep(500);
-                } catch (InterruptedException ignored) {
-                }
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
-        }
-
-        if (total > 0 && dest.length() < total) {
-            throw new IOException("下载不完整 " + dest.length() + "/" + total);
-        }
-        if (!isGzipComplete(dest)) {
-            throw new IOException("下载失败：安装包不完整");
-        }
-    }
-
-    /**
-     * 整个 gzip 流能不能读到 EOF 且 CRC 正确。
-     * 只比文件长度不可靠（服务器没给 Content-Length 时 total 为 -1），
-     * 被掐断的 gz 在 GZIPInputStream 读完时会抛 EOFException / ZipException。
-     */
     private static boolean isGzipComplete(File f) {
         if (!f.isFile() || f.length() < 1024) return false;
         try (java.util.zip.GZIPInputStream in =
@@ -299,5 +410,23 @@ final class RootfsManager {
         }
         //noinspection ResultOfMethodCallIgnored
         f.delete();
+    }
+
+    /** 删掉下载缓存（断点重下用的 tar.gz），失败不影响已装好的 rootfs。 */
+    static void deleteCache(Context ctx) {
+        if (ctx == null) return;
+        try {
+            File cache = new File(ctx.getCacheDir(), "ubuntu-rootfs.tar.gz");
+            if (cache.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                cache.delete();
+            }
+            File tmp = new File(ctx.getCacheDir(), "alpine-rootfs.tar.gz.part");
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 }

@@ -4,6 +4,15 @@ import { getVisibleMessages } from './branches.js'
 import { getReplyText } from './reply.js'
 import { readSessionsForExport, useChatStore } from './store.js'
 import type { Message, Session } from './types.js'
+import {
+  EMPTY_USAGE,
+  addUsage,
+  hasUsage,
+  sessionUsage,
+  toUsageTotals,
+  usageText,
+  type UsageTotals,
+} from './usage.js'
 
 /**
  * 聊天记录导出：整理成 Markdown（带时间、附件名），
@@ -71,10 +80,26 @@ const pushMessage = (lines: string[], message: Message, level: 2 | 3) => {
     return
   }
   lines.push(`${heading} ${translate('exportRoleAssistant')} · ${readTime(message.createdAt)}`, '')
+  const usage = toUsageTotals(message.usage)
+  if (hasUsage(usage)) {
+    lines.push(`*${translate('usageTitle')}：${usageText(usage)}*`, '')
+  }
   lines.push(text, '')
 }
 
 const sessionTitle = (session: Session) => session.title.trim() || translate('exportUntitled')
+
+/** 多条消息的用量合计，单条导出与整批导出共用。 */
+const sumUsage = (messages: Message[]): UsageTotals =>
+  messages.reduce(
+    (total, message) =>
+      message.role === 'assistant' ? addUsage(total, toUsageTotals(message.usage)) : total,
+    EMPTY_USAGE
+  )
+
+/** 会话级用量行；没有拿到用量时不写空行。导出开头与每个会话标题下格式一致。 */
+const usageLine = (usage: UsageTotals): string | null =>
+  hasUsage(usage) ? `> ${translate('usageTitle')}：${usageText(usage)}` : null
 
 /** 单条消息连同它的提问（助手回复取当前分支里的上一条用户消息）。 */
 const pickExchange = (session: Session, message: Message): Message[] => {
@@ -95,10 +120,12 @@ const pickExchange = (session: Session, message: Message): Message[] => {
 }
 
 export const buildExportMarkdown = (session: Session): string => {
+  const usage = usageLine(sessionUsage(session))
   const lines: string[] = [
     `# ${sessionTitle(session)}`,
     '',
     `> ${translate('exportTimeLabel')}：${readTime(Date.now())}`,
+    ...(usage ? [usage] : []),
     '',
   ]
 
@@ -110,13 +137,16 @@ export const buildExportMarkdown = (session: Session): string => {
 }
 
 export const buildMessageMarkdown = (session: Session, message: Message): string => {
+  const exchange = pickExchange(session, message)
+  const usage = usageLine(sumUsage(exchange))
   const lines: string[] = [
     `# ${sessionTitle(session)}`,
     '',
     `> ${translate('exportTimeLabel')}：${readTime(Date.now())}`,
+    ...(usage ? [usage] : []),
     '',
   ]
-  for (const item of pickExchange(session, message)) {
+  for (const item of exchange) {
     pushMessage(lines, item, 2)
   }
   return `${lines.join('\n').trimEnd()}\n`
@@ -135,6 +165,10 @@ export const buildAllMarkdown = (sessions: Session[]): string => {
       lines.push('---', '')
     }
     lines.push(`## ${sessionTitle(session)}`, '')
+    const usage = usageLine(sessionUsage(session))
+    if (usage) {
+      lines.push(usage, '')
+    }
     for (const message of getVisibleMessages(session)) {
       pushMessage(lines, message, 3)
     }

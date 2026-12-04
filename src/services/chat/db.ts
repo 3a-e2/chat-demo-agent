@@ -167,8 +167,15 @@ export const clearStaging = async (): Promise<void> => {
   ])
 }
 
-export const addStagingSession = async (session: Session): Promise<void> => {
-  await (await getDB()).add('sessionsStaging', session)
+/** 批量写入暂存会话：导入上千条会话时，逐个 add 会产生上千个事务。 */
+export const addStagingSessions = async (sessions: Session[]): Promise<void> => {
+  if (sessions.length === 0) {
+    return
+  }
+  // 用 put 而非 add：暂存里有同名残留时 add 会抛 ConstraintError，且一批里一条失败会连带整批回滚。
+  // 调用方负责在导入前 clearStaging，这里只保证写入本身幂等。
+  const tx = (await getDB()).transaction('sessionsStaging', 'readwrite')
+  await Promise.all([...sessions.map((session) => tx.store.put(session)), tx.done])
 }
 
 export const saveStagingFiles = (files: StoredFile[]): Promise<void> =>
@@ -176,31 +183,36 @@ export const saveStagingFiles = (files: StoredFile[]): Promise<void> =>
 
 /** 图片位于会话 JSON 之后；全部读完后回填具体 MIME，保留归档给出的 isImage 标识。 */
 export const updateStagingFileTypes = async (types: ReadonlyMap<string, string>): Promise<void> => {
-  const tx = (await getDB()).transaction('sessionsStaging', 'readwrite')
-  await Promise.all([
-    (async () => {
-      for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
-        const session = cursor.value
-        let changed = false
-        for (const message of session.messages) {
-          if (message.role !== 'user') {
-            continue
-          }
-          for (const file of message.files) {
-            const type = types.get(file.id) ?? ''
-            if (file.mimeType !== type) {
-              file.mimeType = type
-              changed = true
-            }
-          }
-        }
-        if (changed) {
-          await cursor.update(session)
+  if (types.size === 0) {
+    return
+  }
+  const db = await getDB()
+  // 先整体读出、在内存里改，再用一个事务批量写回；原来的写法是每条会话一次 cursor.update。
+  const sessions = await db.getAll('sessionsStaging')
+  const changed: Session[] = []
+  for (const session of sessions) {
+    let dirty = false
+    for (const message of session.messages) {
+      if (message.role !== 'user') {
+        continue
+      }
+      for (const file of message.files) {
+        const type = types.get(file.id) ?? ''
+        if (file.mimeType !== type) {
+          file.mimeType = type
+          dirty = true
         }
       }
-    })(),
-    tx.done,
-  ])
+    }
+    if (dirty) {
+      changed.push(session)
+    }
+  }
+  if (changed.length === 0) {
+    return
+  }
+  const tx = db.transaction('sessionsStaging', 'readwrite')
+  await Promise.all([...changed.map((session) => tx.store.put(session)), tx.done])
 }
 
 /**

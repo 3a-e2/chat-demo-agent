@@ -331,6 +331,15 @@ export const initChat = (): Promise<void> => {
       const summaries = await db.loadSessionSummaries()
       if (epoch === historyEpoch) {
         set({ ready: true, sessions: sortSessions(summaries) })
+        // 上次退出时停着的会话，重载后直接落回去；会话已被删掉就老实待在欢迎页
+        const last = readLastSession()
+        if (
+          last !== null &&
+          get().activeId === null &&
+          summaries.some((summary) => summary.id === last)
+        ) {
+          selectSession(last)
+        }
       }
     } catch (error) {
       if (epoch === historyEpoch) {
@@ -469,9 +478,33 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
   }
 }
 
+/** 上次停在哪个会话。App 被系统回收后重载，靠它落回原位而不是空白页。 */
+const LAST_SESSION_KEY = 'ds-chat:last-session'
+
+const rememberLastSession = (id: string | null) => {
+  try {
+    if (id === null) {
+      localStorage.removeItem(LAST_SESSION_KEY)
+    } else {
+      localStorage.setItem(LAST_SESSION_KEY, id)
+    }
+  } catch {
+    // 隐私模式 / 存储被禁用时写不进去，退化成每次都从头开始
+  }
+}
+
+const readLastSession = (): string | null => {
+  try {
+    return localStorage.getItem(LAST_SESSION_KEY)
+  } catch {
+    return null
+  }
+}
+
 export const newChat = () => {
   if (!get().importingHistory) {
     set({ activeId: null })
+    rememberLastSession(null)
     trimSessionCache()
   }
 }
@@ -480,6 +513,7 @@ export const selectSession = (id: string) => {
   if (!get().importingHistory && get().sessions.some((session) => session.id === id)) {
     touchSession(id)
     set({ activeId: id })
+    rememberLastSession(id)
     void ensureSessionLoaded(id)
     trimSessionCache()
   }
@@ -538,6 +572,9 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     unsavedSessions.delete(id)
     pendingFiles.delete(id)
     clearDraft(id)
+    if (readLastSession() === id) {
+      rememberLastSession(null)
+    }
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== id),
       sessionCache: Object.fromEntries(
@@ -749,7 +786,12 @@ export const continueReply = (sessionId: string, messageId: string) => {
   updateReply(sessionId, reply)
   updateSession(sessionId, (s) => ({ ...s, updatedAt: Date.now() }))
   persist(sessionId)
-  void streamReply(sessionId, reply, { history: path.slice(0, -2), question, prefix: previous })
+  void streamReply(sessionId, reply, {
+    history: path.slice(0, -2),
+    question,
+    prefix: previous,
+    usageBaseline: previous.usage?.output_tokens ?? 0,
+  })
 }
 
 /** 附件补传失败后重试：保留原回答位置，重新补传并请求 */
@@ -778,7 +820,13 @@ export const retryUpload = (sessionId: string, messageId: string) => {
   void streamReply(sessionId, reply, { history: path.slice(0, index - 1), question })
 }
 
-type Request = { history: Message[]; question: UserMessage; prefix?: AssistantMessage }
+type Request = {
+  history: Message[]
+  question: UserMessage
+  prefix?: AssistantMessage
+  /** 续写：上一段回答已经产出的 output_tokens，接在新请求的用量前面 */
+  usageBaseline?: number
+}
 
 /** 把补传得到的 serverId 写回会话里所有引用同一附件的消息（编辑、重新生成会共用附件） */
 const saveServerIds = (sessionId: string, serverIds: Map<string, string>) => {
@@ -1061,7 +1109,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             }
             titleRequests.delete(controller)
           }
-          await runAgent({
+          const run = await runAgent({
             apiKey: provider.apiKey,
             system: SYSTEM_PROMPT,
             messages,
@@ -1075,6 +1123,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               schedule()
             },
           })
+          // Agent 循环把用量攒在返回值里，写回消息，界面才有 token 统计
+          if (run.usage) {
+            reply = {
+              ...reply,
+              usage: {
+                ...run.usage,
+                output_tokens: run.usage.output_tokens + (request.usageBaseline ?? 0),
+              },
+            }
+          }
           receivedContent = true
           reply = settleReply(reply, 'done', Date.now())
           break
@@ -1121,7 +1179,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
             titleRequests.delete(controller)
           }
-          reply = applyEvent(reply, event, Date.now(), blockIndexes)
+          reply = applyEvent(reply, event, Date.now(), blockIndexes, request.usageBaseline ?? 0)
           if (document.visibilityState === 'hidden') {
             flush()
           } else {

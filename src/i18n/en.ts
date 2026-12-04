@@ -69,6 +69,8 @@ export const en = {
   toolFindFailTooltip: 'No related content found',
   readingLink: 'Reading',
   commonNetworkErrorToast: 'Network Error. Please check your network status.',
+  networkRestoredToast: 'Back online, you can retry now',
+  apiKeyNetworkError: 'Cannot reach the API. Check your network or the custom endpoint URL.',
   replyInvalidApiKey:
     'The API Key is invalid or has been deleted. Please replace it and try again.',
   replyInsufficientBalance: 'Insufficient account balance. Please top up and try again.',
@@ -146,6 +148,13 @@ export const en = {
   historyImported: 'Imported {count} chats',
   historyImportFailed:
     'File import failed. The file format may be invalid, or the ZIP file may use an older chat export format. Please export your chat history from DeepSeek again and retry the import.',
+  historyImportRunning: 'Importing…',
+  historyImportPreparing: 'Reading the file…',
+  historyImportProgress: 'Importing {done} of {total} entries',
+  historyImportForce: 'Import anyway',
+  historyImportForceHint:
+    'This file or some of its entries do not match the current format. Importing anyway skips the chats it cannot read.',
+  historyImportPartial: 'Imported {count} chats, skipped {skipped} unreadable entries',
   historyExportFailed: 'Export failed: {message}',
   exportAllLabel: 'Export all chats',
   historyExportDescription:
@@ -249,4 +258,15 @@ export const en = {
   exportAllChatsEmpty: 'There are no conversations to export yet.',
   exportThinkingLabel: 'Thinking',
 
+  aboutSectionLabel: 'About',
+  aboutAuthorLabel: 'Author',
+  aboutRepositoryLabel: 'Repository',
+  aboutContactLabel: 'Contact',
+  aboutOpenLink: 'Open',
+  aboutVersionLabel: 'Version',
+  aboutContactDetail: 'Email {email}\nTencent QQ: {qq}',
+  usageTitle: 'Chat usage',
+  usageInput: 'In',
+  usageCached: 'Cached',
+  usageOutput: 'Out',
 } satisfies Record<keyof typeof zh, string>

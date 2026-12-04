@@ -416,6 +416,33 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.importProgress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.importProgressText {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.importProgressTrack {
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-secondary);
+}
+
+.importProgressBar {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--dsw-alias-label-primary);
+  transition: width 120ms linear;
+}
+
 .deleteConfirm {
   max-height: calc(100vh - 32px);
   overflow-y: auto;
@@ -509,5 +536,30 @@
 
   &:hover {
     opacity: 0.9;
+  }
+}
+
+/* 关于页的外链：与 cellButton 同高，但用文本样式，避免看起来像按钮 */
+.aboutLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &:hover {
+    background-color: var(--dsw-alias-bg-layer-2);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--dsw-alias-label-primary);
+    outline-offset: 2px;
   }
 }

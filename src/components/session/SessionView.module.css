@@ -29,6 +29,17 @@
   margin-left: 113px;
 }
 
+/* 桌面标题栏右上角：当前会话累计用量 */
+.headerUsage {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin-left: auto;
+  padding-right: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .inputContainer {
   position: sticky;
   bottom: 0;

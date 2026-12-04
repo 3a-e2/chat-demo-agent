@@ -65,6 +65,8 @@ export const zh = {
   toolFindFailTooltip: '未查找到相关内容',
   readingLink: '正在阅读',
   commonNetworkErrorToast: '网络异常，请检查你的网络状况',
+  networkRestoredToast: '网络已恢复，可以重试了',
+  apiKeyNetworkError: '连不上接口：请检查网络，或确认第三方接口地址可访问',
   replyInvalidApiKey: 'API Key 无效或已被删除，请更换后重试',
   replyInsufficientBalance: '账户余额不足，请充值后重试',
   replyRateLimited: '请求过于频繁，请稍后再试',
@@ -137,6 +139,12 @@ export const zh = {
   historyImported: '已导入 {count} 个对话',
   historyImportFailed:
     '文件导入失败，可能是文件格式错误或使用了旧版的对话导出 ZIP 文件，请前往 DeepSeek 重新导出历史对话文件后再次导入。',
+  historyImportRunning: '导入中…',
+  historyImportPreparing: '正在解析文件…',
+  historyImportProgress: '正在导入 {done} / {total} 个条目',
+  historyImportForce: '强制导入',
+  historyImportForceHint: '文件版本或部分条目与当前格式不一致，强制导入会跳过无法识别的对话。',
+  historyImportPartial: '已导入 {count} 个对话，跳过 {skipped} 个无法识别的条目',
   historyExportFailed: '导出失败：{message}',
   exportAllLabel: '导出所有历史对话',
   historyExportDescription:
@@ -238,4 +246,15 @@ export const zh = {
   exportAllChatsEmpty: '还没有可以导出的对话',
   exportThinkingLabel: '思考',
 
+  aboutSectionLabel: '关于',
+  aboutAuthorLabel: '作者',
+  aboutRepositoryLabel: '仓库地址',
+  aboutContactLabel: '联系方式',
+  aboutOpenLink: '打开',
+  aboutVersionLabel: '版本',
+  aboutContactDetail: '邮箱 {email}\n腾讯QQ：{qq}',
+  usageTitle: '本对话用量',
+  usageInput: '输入',
+  usageCached: '缓存',
+  usageOutput: '输出',
 } as const

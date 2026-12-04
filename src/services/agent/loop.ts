@@ -5,6 +5,7 @@ import type {
   CreateMessageRequest,
   CustomToolDef,
   MessageParam,
+  MessageUsage,
   StopReason,
   ThinkingBlock,
   ToolResultBlockParam,
@@ -63,6 +64,8 @@ export type AgentRunResult = {
   turns: number
   /** 完整上下文，含所有 tool_use / tool_result，可直接落库或继续追加提问 */
   messages: MessageParam[]
+  /** 本次运行全部轮次的用量合计；服务端一次都没报就保持 undefined */
+  usage?: MessageUsage
 }
 
 /** 单个内容块的累积状态，pending 表示还在流式接收 */
@@ -146,6 +149,26 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
   } = options
   const messages: MessageParam[] = [...options.messages]
   const emit = (event: AgentStreamEvent) => onEvent?.(event)
+  // 一轮工具调用就是一次请求，用量按轮累加；界面上的「输入/输出」是所有请求的合计
+  const totalUsage: MessageUsage = {
+    input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    output_tokens: 0,
+  }
+  let sawUsage = false
+  const flushUsage = (input?: MessageUsage, output?: number) => {
+    if (input) {
+      totalUsage.input_tokens += input.input_tokens
+      totalUsage.cache_creation_input_tokens += input.cache_creation_input_tokens
+      totalUsage.cache_read_input_tokens += input.cache_read_input_tokens
+      sawUsage = true
+    }
+    if (output !== undefined) {
+      totalUsage.output_tokens += output
+      sawUsage = true
+    }
+  }
 
   for (let turn = 1; turn <= maxTurns; turn++) {
     if (signal.aborted) {
@@ -166,6 +189,8 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
 
     const blocks: (Accumulator | undefined)[] = []
     let stopReason: StopReason = 'end_turn'
+    let turnUsage: MessageUsage | undefined
+    let turnOutput: number | undefined
 
     for await (const event of streamMessage(apiKey, body, signal)) {
       switch (event.type) {
@@ -219,12 +244,20 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
         }
         case 'message_delta':
           stopReason = event.delta.stop_reason
+          // 输入/缓存只在 message_start 报，输出量在 message_delta 报最终值
+          if (event.usage) {
+            turnOutput = event.usage.output_tokens
+          }
+          break
+        case 'message_start':
+          turnUsage = event.message.usage
           break
         default:
           break
       }
     }
 
+    flushUsage(turnUsage, turnOutput)
     emit({ type: 'turn_end', turn, stopReason })
 
     const calls = collectCalls(blocks)
@@ -236,7 +269,7 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
         messages.push({ role: 'assistant', content: assistantBlocks })
       }
       emit({ type: 'done', turns: turn, stopReason, messages })
-      return { stopReason, turns: turn, messages }
+      return { stopReason, turns: turn, messages, ...(sawUsage ? { usage: totalUsage } : {}) }
     }
 
     if (assistantBlocks.length) {
@@ -276,5 +309,10 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
   }
 
   emit({ type: 'done', turns: maxTurns, stopReason: 'max_turns', messages })
-  return { stopReason: 'max_turns', turns: maxTurns, messages }
+  return {
+    stopReason: 'max_turns',
+    turns: maxTurns,
+    messages,
+    ...(sawUsage ? { usage: totalUsage } : {}),
+  }
 }

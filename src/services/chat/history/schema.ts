@@ -227,12 +227,19 @@ const sessionId: Read<string> = (value) => {
 }
 
 /** 版本号用于校验归档格式兼容性；字段结构由各字段的校验函数保证。 */
-export const checkManifest = (value: unknown): void => {
+/**
+ * strict：只接受当前导出版本。
+ * 宽松：只要是同族且不比当前版本新的格式就放行，交给解析阶段逐条尽力而为（强制导入用）。
+ */
+export const checkManifest = (value: unknown, strict = true): void => {
   const version = record(value).export_format_version
   if (typeof version === 'number' && version > EXPORT_FORMAT_VERSION) {
     fail('backupNewerVersion')
   }
-  if (version !== EXPORT_FORMAT_VERSION) {
+  if (strict && version !== EXPORT_FORMAT_VERSION) {
+    fail('backupInvalidVersion')
+  }
+  if (!strict && (typeof version !== 'number' || version < 1)) {
     fail('backupInvalidVersion')
   }
 }

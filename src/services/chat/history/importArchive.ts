@@ -1,4 +1,5 @@
 import * as db from '../db.js'
+import type { Session } from '../types.js'
 import { BackupError, fail } from './errors.js'
 import type { SessionIndexEntry } from './format.js'
 import { INDEX_PATH, MANIFEST_PATH, USER_PATH, parseSessionPath, sessionFilesDir } from './paths.js'
@@ -12,6 +13,29 @@ import {
   skipEntry,
   type ArchiveEntry,
 } from './zipReader.js'
+
+export type ImportProgress = {
+  /** 已处理条目数 */
+  done: number
+  /** 条目总数 */
+  total: number
+  /** 当前条目路径 */
+  path: string
+  /** 兼容模式下降级跳过、未导入的会话数 */
+  skipped: number
+}
+
+export type ImportOptions = {
+  /** 强制导入：版本号不同也读，坏条目跳过、不整体失败 */
+  lenient?: boolean
+  onProgress?: (progress: ImportProgress) => void
+}
+
+/** 会话写库攒批大小：每个会话一个独立事务时，上千条会话光提交就要十几秒。 */
+const SESSION_BATCH = 50
+/** 附件攒批：条数与累计字节双阈值，兼顾事务次数与内存峰值（不是单文件大小上限）。 */
+const FILE_BATCH = 8
+const FILE_BATCH_BYTES = 16 * 1024 * 1024
 
 /** 从原件字节补充图片 MIME；无法识别时为空字符串，图片身份仍由归档的 is_image 决定。 */
 const imageType = (bytes: Uint8Array): string => {
@@ -78,7 +102,10 @@ export const checkArchiveFormat = async (file: File): Promise<void> => {
  * 会话读完立即暂存，只保留图片路径映射；图片全部读完后逐会话回填 MIME，不改变图片身份。
  * 写入导入暂存存储；调用方负责先清空暂存，成功后替换正式数据，失败时清理暂存。
  */
-export const importArchive = async (file: File): Promise<void> => {
+export const importArchive = async (
+  file: File,
+  { lenient = false, onProgress }: ImportOptions = {}
+): Promise<{ count: number; skipped: number }> => {
   if (!(await isZipFile(file))) {
     fail('backupUnrecognized')
   }
@@ -89,6 +116,27 @@ export const importArchive = async (file: File): Promise<void> => {
   let manifest = false
   let index: SessionIndexEntry[] | undefined
   let currentSessionId: string | undefined
+  let skipped = 0
+  let total = 0
+  let done = 0
+  const pendingSessions: Session[] = []
+  const flushSessions = async () => {
+    if (pendingSessions.length === 0) {
+      return
+    }
+    await db.addStagingSessions(pendingSessions.splice(0))
+  }
+  const report = (path: string) => onProgress?.({ done, total, path, skipped })
+
+  const pendingFiles: db.StoredFile[] = []
+  let pendingBytes = 0
+  const flushFiles = async () => {
+    if (pendingFiles.length === 0) {
+      return
+    }
+    await db.saveStagingFiles(pendingFiles.splice(0))
+    pendingBytes = 0
+  }
 
   const saveImage = async (entry: ArchiveEntry, id: string) => {
     if (stored.has(id)) {
@@ -97,34 +145,58 @@ export const importArchive = async (file: File): Promise<void> => {
     }
     const data = await readEntry(entry)
     const type = imageType(new Uint8Array(await data.slice(0, 16).arrayBuffer()))
-    await db.saveStagingFiles([{ id, blob: new Blob([data], { type }) }])
+    // slice(0, size, type) 是零拷贝改 MIME；new Blob([data]) 会把整张图复制一遍。
+    pendingFiles.push({ id, blob: type ? data.slice(0, data.size, type) : data })
+    pendingBytes += data.size
+    // 先落盘再登记：写失败时 stored 里不能留下"已保存"的假记录。
+    if (pendingFiles.length >= FILE_BATCH || pendingBytes >= FILE_BATCH_BYTES) {
+      await flushFiles()
+    }
     stored.set(id, type)
   }
 
   try {
-    for await (const entry of readArchive(file)) {
+    for await (const entry of readArchive(file, (progress) => {
+      done = progress.done
+      total = progress.total
+      report(progress.path)
+    })) {
       const { path } = entry
       const sessionId = parseSessionPath(path)
       if (!manifest) {
         if (path !== MANIFEST_PATH) {
           fail('backupUnrecognized')
         }
-        checkManifest(await readJson(entry))
+        checkManifest(await readJson(entry), !lenient)
         manifest = true
       } else if (path === USER_PATH && !index && imported.size === 0) {
         // 账号信息（已脱敏）不导入；文件可能缺失。
         await skipEntry(entry)
       } else if (sessionId !== null && !index) {
-        const local = toLocalSession(readSessionFile(await readJson(entry)))
-        if (local.session.id !== sessionId || imported.has(sessionId)) {
-          fail('backupIncomplete')
+        let local: ReturnType<typeof toLocalSession>
+        try {
+          local = toLocalSession(readSessionFile(await readJson(entry)))
+          if (local.session.id !== sessionId || imported.has(sessionId)) {
+            fail('backupIncomplete')
+          }
+        } catch (error) {
+          // 强制导入：单个会话结构不认识就跳过它，不拖垮整个文件
+          if (lenient && (error instanceof BackupError || error instanceof ArchiveError)) {
+            skipped++
+            report(path)
+            continue
+          }
+          throw error
         }
         imported.add(sessionId)
         currentSessionId = sessionId
         for (const [imagePath, id] of local.images) {
           images.set(imagePath, id)
         }
-        await db.addStagingSession(local.session)
+        pendingSessions.push(local.session)
+        if (pendingSessions.length >= SESSION_BATCH) {
+          await flushSessions()
+        }
       } else if (path === INDEX_PATH && !index) {
         index = readSessionIndex(await readJson(entry))
       } else if (
@@ -135,6 +207,9 @@ export const importArchive = async (file: File): Promise<void> => {
         // 没有被引用的条目不保存，引用了但缺失的图片只展示文件名。
         const id = images.get(path)
         await (id === undefined ? skipEntry(entry) : saveImage(entry, id))
+      } else if (lenient) {
+        skipped++
+        await skipEntry(entry)
       } else {
         fail('backupIncomplete')
       }
@@ -146,14 +221,21 @@ export const importArchive = async (file: File): Promise<void> => {
     fail('backupUnrecognized')
   }
   // index 只列出成功写出的会话，与会话文件一一对应。
-  const listed = new Set(index?.map((entry) => entry.id))
-  if (
-    !index ||
-    listed.size !== index.length ||
-    listed.size !== imported.size ||
-    [...imported].some((id) => !listed.has(id))
-  ) {
-    fail('backupIncomplete')
+  const listed = new Set((index ?? []).map((entry) => entry.id))
+  const consistent =
+    index !== undefined &&
+    listed.size === index.length &&
+    listed.size === imported.size &&
+    [...imported].every((id) => listed.has(id))
+  if (!consistent) {
+    // 强制导入：没有 index、或 index 少列了会话都可以容忍；写进去的会话缺 JSON 属于真损坏，仍然失败
+    if (!lenient || [...imported].some((id) => !listed.has(id))) {
+      fail('backupIncomplete')
+    }
+    skipped++
   }
+  await flushFiles()
+  await flushSessions()
   await db.updateStagingFileTypes(stored)
+  return { count: imported.size, skipped }
 }

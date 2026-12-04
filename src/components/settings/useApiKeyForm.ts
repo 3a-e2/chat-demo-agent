@@ -17,7 +17,7 @@ export const useApiKeyForm = (onSaved?: () => void) => {
       : classifyApiError(cause) === 'unauthorized'
         ? t('apiKeyInvalid')
         : classifyApiError(cause) === 'network'
-          ? t('commonNetworkErrorToast')
+          ? t('apiKeyNetworkError')
           : t('apiKeyVerificationFailed', {
               message:
                 cause instanceof ApiError && cause.localMessage

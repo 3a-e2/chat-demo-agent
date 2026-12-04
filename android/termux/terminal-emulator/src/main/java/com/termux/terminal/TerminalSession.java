@@ -16,6 +16,7 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * A terminal session, consisting of a process coupled to a terminal interface.
@@ -333,6 +334,52 @@ public final class TerminalSession extends TerminalOutput {
         return result;
     }
 
+    /**
+     * proot 在 /sdcard、/storage 这类 FUSE 挂载点上 stat 会失败，于是 ls 挨个条目刷
+     * "ls: cannot access 'xxx': Not a directory"。这是 proot 的毛病，不是用户文件坏了，
+     * 满屏这种行只会盖住真正的输出，写进终端前直接丢掉。
+     * 只处理已经读到换行的完整行，尾部没换行的部分（提示符、正在输出的内容）立刻透传，
+     * 不会卡住交互；丢弃时整行一起丢，其余字节原样 append，转义序列不受影响。
+     */
+    private static final Pattern LS_NOT_A_DIRECTORY =
+            Pattern.compile("^\\s*ls: cannot access '.*': Not a directory\\s*$");
+
+    private final byte[] mFilterScratch = new byte[4096];
+
+    private void appendFiltered(byte[] data, int count) {
+        int lineStart = 0;
+        for (int i = 0; i < count; i++) {
+            if (data[i] != '\n') {
+                continue;
+            }
+            int lineLength = i - lineStart + 1;
+            if (!isTerminalNoise(data, lineStart, lineLength)) {
+                appendSection(data, lineStart, lineLength);
+            }
+            lineStart = i + 1;
+        }
+        if (lineStart < count) {
+            // 没读到换行：可能是提示符或半行输出，不能压着等，先照原样送进去
+            appendSection(data, lineStart, count - lineStart);
+        }
+    }
+
+    private void appendSection(byte[] data, int offset, int length) {
+        if (length <= mFilterScratch.length) {
+            System.arraycopy(data, offset, mFilterScratch, 0, length);
+            mEmulator.append(mFilterScratch, length);
+            return;
+        }
+        byte[] copy = new byte[length];
+        System.arraycopy(data, offset, copy, 0, length);
+        mEmulator.append(copy, length);
+    }
+
+    private static boolean isTerminalNoise(byte[] data, int offset, int length) {
+        String line = new String(data, offset, length, StandardCharsets.UTF_8);
+        return LS_NOT_A_DIRECTORY.matcher(line).matches();
+    }
+
     @SuppressLint("HandlerLeak")
     class MainThreadHandler extends Handler {
 
@@ -342,7 +389,7 @@ public final class TerminalSession extends TerminalOutput {
         public void handleMessage(Message msg) {
             int bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
             if (bytesRead > 0) {
-                mEmulator.append(mReceiveBuffer, bytesRead);
+                appendFiltered(mReceiveBuffer, bytesRead);
                 notifyScreenUpdate();
             }
 
