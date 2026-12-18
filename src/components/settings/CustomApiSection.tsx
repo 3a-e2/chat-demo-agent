@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { normalizeBaseUrl, resolveProvider } from '../../services/api/provider.js'
+import { isLoopbackUrl, normalizeBaseUrl, resolveProvider } from '../../services/api/provider.js'
 import { setCustomEndpoint, useSettings } from '../../services/settings.js'
 import { useTranslate } from '../../i18n/index.js'
 import { showToast } from '../base/toastState.js'
@@ -7,7 +7,7 @@ import styles from './Settings.module.css'
 
 /**
  * 第三方 AI 接口：只支持 OpenAI 兼容的 /chat/completions。
- * 地址与密钥都填了才生效，并且优先于 DeepSeek；这里不做网络校验，避免被跨域拦掉。
+ * 地址与密钥都填了才生效（本地回环地址可免密钥），并且优先于 DeepSeek；这里不做网络校验，避免被跨域拦掉。
  */
 export const CustomApiSection = () => {
   const t = useTranslate()
@@ -41,7 +41,12 @@ export const CustomApiSection = () => {
     showToast(t('customApiSaved'))
   }
 
-  const incomplete = Boolean(baseUrl.trim()) !== Boolean(apiKey.trim())
+  // 本地回环地址的模型服务通常不校验密钥，可以只填地址
+  const nestedBaseUrl = normalizeBaseUrl(baseUrl)
+  const loopback = nestedBaseUrl !== '' && isLoopbackUrl(nestedBaseUrl)
+  const incomplete = baseUrl.trim()
+    ? !apiKey.trim() && !loopback
+    : Boolean(apiKey.trim())
 
   return (
     <div className={styles.cell}>
@@ -101,6 +106,7 @@ export const CustomApiSection = () => {
             {t('customApiSave')}
           </button>
         </div>
+        <div className={styles.description}>{t('customApiLoopbackHint')}</div>
         <div className={styles.description}>{t('customApiNotSupported')}</div>
       </div>
     </div>

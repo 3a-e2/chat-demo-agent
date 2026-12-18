@@ -1,4 +1,5 @@
 import type { CustomToolDef } from '../api/types.js'
+import { bingSearch, fetchWebPage } from '../search/bing.js'
 import { executeShell } from './shell.js'
 import type { AgentToolOutcome, AgentToolCall, ToolRunner } from './types.js'
 
@@ -26,6 +27,86 @@ export const EXECUTE_SHELL_TOOL: CustomToolDef = {
 }
 
 export const AGENT_TOOLS: CustomToolDef[] = [EXECUTE_SHELL_TOOL]
+
+/** 非官方联网：Pro 不支持服务端联网工具，改由客户端调用 Bing 搜索 */
+export const BING_SEARCH_TOOL: CustomToolDef = {
+  name: 'bing_search',
+  description:
+    'Web search. Use when the user asks about real-time info, news, weather, recent events, or facts you are not sure about. Do not use for casual chat or roleplay. Returns title + snippet + link. If the snippet is not enough, use fetch_url to open the link.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: "Search keywords, concise, e.g. 'Beijing weather today'" },
+    },
+    required: ['query'],
+  },
+}
+
+export const FETCH_URL_TOOL: CustomToolDef = {
+  name: 'fetch_url',
+  description:
+    'Open a web page and extract the main text. Use when the search snippet is not enough, when detailed content is needed, or when the user explicitly asks to open a link. Note: some pages (JS-rendered or anti-scraping) may fail.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'Full URL to open, starting with http:// or https://' },
+    },
+    required: ['url'],
+  },
+}
+
+/** 非官方联网工具集（bing_search / fetch_url） */
+export const SEARCH_TOOLS: CustomToolDef[] = [BING_SEARCH_TOOL, FETCH_URL_TOOL]
+
+const readStringField = (input: unknown, field: string): string => {
+  if (!isRecord(input)) {
+    throw new Error('入参必须是对象')
+  }
+  const value = input[field]
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error(`缺少 ${field}`)
+  }
+  return value.trim()
+}
+
+const runWebTool = async (
+  call: AgentToolCall,
+  field: 'query' | 'url',
+  run: (value: string, signal: AbortSignal) => Promise<string>,
+  signal: AbortSignal
+): Promise<AgentToolOutcome> => {
+  const startedAt = performance.now()
+  let value: string
+  try {
+    value = readStringField(call.input, field)
+  } catch (error) {
+    return {
+      content: `工具入参有误：${error instanceof Error ? error.message : String(error)}`,
+      isError: true,
+      durationMs: Math.round(performance.now() - startedAt),
+    }
+  }
+  if (signal.aborted) {
+    return { content: '工具调用已中止', isError: true, durationMs: 0 }
+  }
+  try {
+    const content = await run(value, signal)
+    return {
+      content,
+      isError: false,
+      durationMs: Math.round(performance.now() - startedAt),
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      return { content: '工具调用已中止', isError: true, durationMs: 0 }
+    }
+    return {
+      content: `执行异常：${error instanceof Error ? error.message : String(error)}`,
+      isError: true,
+      durationMs: Math.round(performance.now() - startedAt),
+    }
+  }
+}
 
 const MAX_COMMAND_LENGTH = 2_000
 const MAX_TIMEOUT = 120_000
@@ -112,6 +193,10 @@ export const runTool: ToolRunner = async (call, { signal }) => {
   switch (call.name) {
     case EXECUTE_SHELL_TOOL.name:
       return runExecuteShell(call, signal)
+    case BING_SEARCH_TOOL.name:
+      return runWebTool(call, 'query', bingSearch, signal)
+    case FETCH_URL_TOOL.name:
+      return runWebTool(call, 'url', fetchWebPage, signal)
     default:
       return { content: `未知工具：${call.name}`, isError: true, durationMs: 0 }
   }

@@ -168,8 +168,13 @@ export const readAgentCommand = (input: unknown): string | null => {
   if (typeof input !== 'object' || input === null) {
     return null
   }
-  const { command } = input as { command?: unknown }
-  return typeof command === 'string' && command.trim() ? command.trim() : null
+  const { command, query, url } = input as { command?: unknown; query?: unknown; url?: unknown }
+  for (const value of [command, query, url]) {
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+  return null
 }
 
 /**
@@ -423,13 +428,15 @@ export const toRequestMessages = (
   thinking = prefix?.thinking ?? false,
   latestReminder?: string,
   /** 第三方接口：附件没有 serverId，图片按本地 id 内联 */
-  localAttachments = false
+  localAttachments = false,
+  /** 当前模型是否支持 latest_reminder 角色；Pro 等不支持时历史和本轮都不带 */
+  allowLatestReminder = true
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
   const appendReminder = (reminder: string | undefined) => {
     // 仅在当前分支首次出现或内容变化时插入快照；缺少快照的消息保持原有内容。
-    if (reminder && reminder !== previousReminder) {
+    if (allowLatestReminder && reminder && reminder !== previousReminder) {
       messages.push({ role: 'latest_reminder', content: reminder })
       previousReminder = reminder
     }

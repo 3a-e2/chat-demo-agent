@@ -3,7 +3,7 @@
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  height: 40px;
+  min-height: 40px;
   padding: 9px 6px 9px 10px;
   border-radius: 12px;
   font-size: 14px;
@@ -30,13 +30,41 @@
   }
 }
 
-.title {
+.item.withSnippet {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.body {
   flex: 1;
   min-width: 0;
+}
+
+.title {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   line-height: 18px;
+}
+
+.snippet {
+  margin-top: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.highlight {
+  background: transparent;
+  color: var(--dsw-alias-brand-primary);
+  font-weight: 600;
+}
+
+.active .highlight {
+  color: inherit;
 }
 
 .action {
@@ -67,14 +95,24 @@
 
 @media not all and (min-width: 768px) {
   .item {
-    height: 44px;
+    min-height: 44px;
     padding: 11px 6px 11px 12px;
     border-radius: 16px;
     font-size: 16px;
   }
 
+  .item.withSnippet {
+    padding-top: 7px;
+    padding-bottom: 7px;
+  }
+
   .title {
     line-height: 22px;
+  }
+
+  .snippet {
+    font-size: 13px;
+    line-height: 18px;
   }
 
   .renameInput {

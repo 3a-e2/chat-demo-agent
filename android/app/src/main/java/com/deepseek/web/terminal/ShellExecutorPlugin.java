@@ -112,6 +112,29 @@ public class ShellExecutorPlugin extends Plugin {
         args.add("-c");
         args.add(command);
 
+        String[] rootEnv = {
+                "PROOT_LOADER=" + loader.getAbsolutePath(),
+                "PROOT_TMP_DIR=" + prootTmp.getAbsolutePath(),
+                "PROOT_NO_SECCOMP=1",
+                "HOME=/root",
+                "PATH=" + proot.getParent() + ":/system/bin:/system/xbin:/sbin:/vendor/bin:/usr/bin:/bin"
+        };
+        // 开了「启用 su」：不直接起 proot，而是把整条 proot 命令丢给 root 通讯桥执行；
+        // 桥被杀或还没起来时 exec 会自己重新拉起
+        if (RootBridge.isEnabled(ctx)) {
+            String line = RootBridge.shellCommand(rootEnv, proot.getAbsolutePath(), args);
+            RootBridge.Result result = RootBridge.exec(line, timeoutMs);
+            JSObject ret = new JSObject();
+            ret.put("exitCode", result.exitCode);
+            ret.put("stdout", result.output);
+            ret.put("stderr", "");
+            ret.put("durationMs", System.currentTimeMillis() - startedAt);
+            ret.put("cwd", workDir);
+            ret.put("mock", false);
+            ret.put("root", true);
+            return ret;
+        }
+
         ProcessBuilder builder = new ProcessBuilder();
         List<String> cmdline = new ArrayList<>();
         cmdline.add(proot.getAbsolutePath());

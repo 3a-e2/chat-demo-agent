@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import { toSessionSummary, type Session, type SessionSummary } from './types.js'
+import { getVisibleMessages } from './branches.js'
+import { toSessionSummary, type Message, type Session, type SessionSummary } from './types.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
 const DB_VERSION = 11
@@ -80,6 +81,70 @@ export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
 
 export const loadSession = async (id: string): Promise<Session | undefined> =>
   (await getDB()).get('sessions', id)
+
+/** 会话正文检索命中：目标消息 id 与命中位置附近的片段。 */
+export type SessionSearchMatch = {
+  messageId: string
+  snippet: string
+}
+
+/** 单条消息的可搜索文本：用户提问与助手可见正文，不含思考与工具块。 */
+const messageSearchText = (message: Message): string => {
+  if (message.role === 'user') {
+    return message.content
+  }
+  const parts: string[] = []
+  for (const block of message.blocks) {
+    if (block.type === 'text') {
+      parts.push(block.text)
+    }
+  }
+  return parts.join('\n')
+}
+
+const SNIPPET_BEFORE = 16
+const SNIPPET_AFTER = 36
+
+const makeSnippet = (text: string, index: number, length: number): string => {
+  const from = Math.max(0, index - SNIPPET_BEFORE)
+  const to = Math.min(text.length, index + length + SNIPPET_AFTER)
+  const body = text.slice(from, to).replace(/\s+/g, ' ').trim()
+  return `${from > 0 ? '…' : ''}${body}${to < text.length ? '…' : ''}`
+}
+
+/**
+ * 按正文关键词扫描本地会话，返回「会话 id → 命中的消息与片段」。
+ * 只扫当前选中的分支（与打开会话后看到的一致），每条消息独立匹配，方便点结果直接跳到那一段。
+ * 标题匹配由列表按摘要同步完成；游标逐条读取，避免一次把全部会话读进内存。
+ */
+export const searchSessionContents = async (
+  query: string
+): Promise<Map<string, SessionSearchMatch>> => {
+  const needle = query.toLocaleLowerCase()
+  const matches = new Map<string, SessionSearchMatch>()
+  if (!needle) {
+    return matches
+  }
+  const tx = (await getDB()).transaction('sessions', 'readonly')
+  for (
+    let cursor = await tx.store.openCursor();
+    cursor;
+    cursor = await cursor.continue()
+  ) {
+    for (const message of getVisibleMessages(cursor.value)) {
+      const text = messageSearchText(message)
+      const index = text.toLocaleLowerCase().indexOf(needle)
+      if (index >= 0) {
+        matches.set(cursor.value.id, {
+          messageId: message.id,
+          snippet: makeSnippet(text, index, needle.length),
+        })
+        break
+      }
+    }
+  }
+  return matches
+}
 
 export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
   const summary = storedSummary(session)

@@ -38,6 +38,9 @@ declare const styles: {
   readonly "deleteConfirm": string;
   readonly "deleteActions": string;
   readonly "aboutLink": string;
+  readonly "switch": string;
+  readonly "switchOn": string;
+  readonly "switchThumb": string;
 };
 export = styles;
 

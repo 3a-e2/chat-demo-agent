@@ -2,12 +2,19 @@ import { create } from 'zustand'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import { streamCustomMessage } from '../api/openai.js'
-import { isCustomProvider, resolveProvider } from '../api/provider.js'
+import {
+  isCustomProvider,
+  resolveProvider,
+  supportsLatestReminder,
+  supportsOfficialWebTools,
+} from '../api/provider.js'
 import type { ChatModel, CreateMessageRequest } from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import { cancelUpload, describeUploadError, uploadAttachment, useUploads } from '../attachments.js'
 import { runAgent } from '../agent/loop.js'
-import { useSettings, THINKING_BUDGETS } from '../settings.js'
+import { AGENT_TOOLS, SEARCH_TOOLS } from '../agent/tools.js'
+import { showToast } from '../../components/base/toastState.js'
+import { useSettings, THINKING_BUDGETS, DEFAULT_DEEPSEEK_MODEL } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
@@ -36,10 +43,18 @@ import {
   type UserMessage,
 } from './types.js'
 
-/** deepseek-flash 同时支持深度思考与图片输入 */
-const MODEL: ChatModel = 'deepseek-flash'
+/** 当前选用的 DeepSeek 官方模型（设置页可切换，默认 deepseek-flash） */
+const currentModel = (): ChatModel => {
+  const model = useSettings.getState().deepseekModel.trim()
+  return (model || DEFAULT_DEEPSEEK_MODEL) as ChatModel
+}
 /** 所有生成请求统一携带的助手身份说明 */
 const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
+/** 启用 su 时追加：告诉模型命令自带 root，不用再套一层 su */
+const SU_SYSTEM_PROMPT =
+  '当前设备已 Root 且已启用 su：execute_shell 执行的命令会以 root 身份在 Linux 环境中运行，需要系统权限时直接执行即可，不用在命令里再调用 su。'
+const systemPrompt = () =>
+  useSettings.getState().suEnabled ? SYSTEM_PROMPT + SU_SYSTEM_PROMPT : SYSTEM_PROMPT
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
 /** 安全审核固定开启，所有请求都走扩展模式 */
@@ -264,7 +279,7 @@ const createReply = (): AssistantMessage => {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model: MODEL,
+    model: currentModel(),
     thinking,
     search,
     prefix: true,
@@ -775,7 +790,7 @@ export const continueReply = (sessionId: string, messageId: string) => {
   const reply: AssistantMessage = {
     ...previous,
     // 未记录请求配置的回复，续写时使用默认模型和当前开关。
-    model: previous.model ?? MODEL,
+    model: previous.model ?? currentModel(),
     thinking: previous.thinking ?? thinking,
     search: previous.search ?? search,
     status: 'pending',
@@ -1064,10 +1079,17 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
-        const latestReminder = prepared.prefix
-          ? prepared.prefix.latestReminder
-          : createLatestReminder(useSettings.getState())
-        reply = { ...reply, latestReminder }
+        const settings = useSettings.getState()
+        const provider = resolveProvider(settings)
+        const model = initial.model ?? currentModel()
+        // latest_reminder 时间快照只支持 Flash；Pro 等模型连历史里的快照也不能带上
+        const withReminder = provider?.kind !== 'deepseek' || supportsLatestReminder(model)
+        const latestReminder = withReminder
+          ? prepared.prefix
+            ? prepared.prefix.latestReminder
+            : createLatestReminder(settings)
+          : undefined
+        reply = withReminder ? { ...reply, latestReminder } : { ...reply, latestReminder: undefined }
         updateReply(sessionId, reply)
         persist(sessionId)
         const messages = toRequestMessages(
@@ -1076,10 +1098,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           prepared.prefix,
           initial.thinking ?? false,
           latestReminder,
-          isCustomProvider(useSettings.getState())
+          isCustomProvider(settings),
+          withReminder
         )
-        const settings = useSettings.getState()
-        const provider = resolveProvider(settings)
         if (!provider) {
           // 正常路径由输入框先引导用户去设置，这里兜底避免发出空 Key 的请求
           reply = settleReply(reply, 'error', Date.now(), {
@@ -1090,8 +1111,24 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           })
           break
         }
+        // 记录本轮走的接口，用量统计按 DeepSeek 官方接口单独口径计算
+        if (reply.provider !== provider.kind) {
+          reply = { ...reply, provider: provider.kind }
+          updateReply(sessionId, reply)
+          persist(sessionId)
+        }
+        // 官方服务端联网工具只支持 Flash；Pro 等模型改用客户端 Bing 搜索
+        const officialWebTools = provider.kind === 'deepseek' && supportsOfficialWebTools(model)
+        const clientSearch = provider.kind === 'deepseek' && (initial.search ?? false) && !officialWebTools
         // 第三方接口没有客户端工具调用能力，Agent 模式只在官方接口下生效
-        if (settings.agent && provider.kind !== 'custom') {
+        if ((settings.agent || clientSearch) && provider.kind !== 'custom') {
+          if (clientSearch) {
+            showToast({ key: 'proSearchNotice' })
+          }
+          const clientTools = [
+            ...(settings.agent ? AGENT_TOOLS : []),
+            ...(clientSearch ? SEARCH_TOOLS : []),
+          ]
           const schedule = () => {
             if (document.visibilityState === 'hidden') {
               flush()
@@ -1111,13 +1148,14 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           const run = await runAgent({
             apiKey: provider.apiKey,
-            system: SYSTEM_PROMPT,
+            system: systemPrompt(),
             messages,
             signal: controller.signal,
-            model: initial.model ?? MODEL,
+            model,
             thinking: initial.thinking ?? false,
             thinkingBudget: THINKING_BUDGETS[settings.thinkingLevel] ?? null,
-            serverTools: serverTools(initial.search ?? false),
+            clientTools,
+            serverTools: officialWebTools ? serverTools(initial.search ?? false) : [],
             onEvent: (event) => {
               reply = applyAgentEvent(reply, event, Date.now())
               schedule()
@@ -1139,8 +1177,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         // 思考强度：off 时只发 disabled，否则带上对应档位的预算
         const budget = initial.thinking ? THINKING_BUDGETS[settings.thinkingLevel] : null
-        // 第三方接口没有 title 参数，新会话同样用首句兜标题
-        if (provider.kind === 'custom' && titleRequests.has(controller)) {
+        // 第三方接口没有 title 参数，Pro 等服务端标题也不支持：新会话用首句兜标题
+        const officialTitle = provider.kind === 'deepseek' && supportsOfficialWebTools(model)
+        if (!officialTitle && titleRequests.has(controller)) {
           const title = prepared.question.content.trim().replace(/\s+/g, ' ').slice(0, 24)
           if (title) {
             updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
@@ -1148,16 +1187,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           titleRequests.delete(controller)
         }
         const payload: CreateMessageRequest = {
-          model: initial.model ?? MODEL,
-          system: SYSTEM_PROMPT,
+          model,
+          system: systemPrompt(),
           messages,
           thinking: {
             type: initial.thinking ? 'enabled' : 'disabled',
             ...(budget ? { budget_tokens: budget } : {}),
           },
           safety_check: SAFETY_CHECK,
-          // 第三方接口只实现对话：联网搜索工具由官方接口提供
-          tools: provider.kind === 'custom' ? [] : serverTools(initial.search ?? false),
+          // 官方服务端联网工具只支持 Flash；Pro 走客户端 Bing 搜索或干脆不带工具
+          tools: officialWebTools ? serverTools(initial.search ?? false) : [],
           ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
         }
         const events =

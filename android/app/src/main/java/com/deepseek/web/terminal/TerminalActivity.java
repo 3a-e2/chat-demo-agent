@@ -409,11 +409,32 @@ public class TerminalActivity extends AppCompatActivity
     private void attachSession(File proot, File rootfs, List<String> args, String[] env) {
         starting = false;
         if (isFinishing() || isDestroyed() || terminalView == null) return;
+        String shellPath = proot.getAbsolutePath();
+        String[] argv = args.toArray(new String[0]);
+        String[] sessionEnv = env;
+        // 「启用 su」打开时，终端也通过 su -c 以真实 root 启动 proot：
+        // proot 里的假 root 拿不到宿主权限，guest 里又没有 su 可调，只能从宿主这边提权。
+        if (RootBridge.isEnabled(this)) {
+            // su 切换后环境只认 /system/bin，把 proot 所在目录放进 PATH；
+            // Termux 的 JNI 直接 execvp(shellPath, argv)，不会补 argv[0]，
+            // 所以给 sh 的 argv 必须自带 "sh"，否则 -c 会被当成脚本文件名。
+            String prootDir = proot.getParent();
+            String suPath = (prootDir == null ? "" : prootDir + ":")
+                    + "/system/bin:/system/xbin:/sbin:/vendor/bin:/usr/bin:/bin";
+            String[] suEnv = new String[env.length + 1];
+            System.arraycopy(env, 0, suEnv, 0, env.length);
+            suEnv[env.length] = "PATH=" + suPath;
+            String line = RootBridge.shellCommand(suEnv, proot.getAbsolutePath(), args);
+            shellPath = "/system/bin/sh";
+            argv = new String[]{"sh", "-c", "exec su -c " + RootBridge.quote(line)};
+            sessionEnv = new String[]{};
+            android.widget.Toast.makeText(this, "终端将以 root 身份运行", android.widget.Toast.LENGTH_SHORT).show();
+        }
         TerminalSession created = new TerminalSession(
-                proot.getAbsolutePath(),
+                shellPath,
                 rootfs.getAbsolutePath(),
-                args.toArray(new String[0]),
-                env,
+                argv,
+                sessionEnv,
                 2000,
                 this);
         // PTY 从这一刻起归服务所有，页面关掉也不会断，并且立刻成为「当前窗口」

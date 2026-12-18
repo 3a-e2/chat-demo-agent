@@ -88,7 +88,7 @@ export const AgentLabDialog = () => {
       {apiKey ? null : (
         <p className={styles.warning}>
           {t('agentLabNoKey')}
-          <Button variant="outlined" size="s" onClick={() => openSettings('data')}>
+          <Button variant="outlined" size="s" onClick={() => openSettings('model')}>
             {t('agentLabOpenSettings')}
           </Button>
         </p>

@@ -15,9 +15,14 @@ export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high',
 /** 传给服务端的思考预算；off 时不发 budget_tokens */
 export const thinkingBudget = (level: ThinkingLevel): number | null => THINKING_BUDGETS[level]
 
-/** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、思考强度、Agent 与联网搜索开关、侧边栏收起状态 */
+/** DeepSeek 官方接口默认模型：同时支持深度思考与图片输入 */
+export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash'
+
+/** 本机设置，存 localStorage：API Key、官方模型、语言、主题、位置、朗读音色、思考强度、Agent 与联网搜索开关、侧边栏收起状态 */
 export type Settings = {
   apiKey: string | null
+  /** DeepSeek 官方接口选用的模型，空时回退 DEFAULT_DEEPSEEK_MODEL */
+  deepseekModel: string
   /** 第三方 OpenAI 兼容接口；三项都填了才启用，优先于 DeepSeek */
   customBaseUrl: string
   customApiKey: string | null
@@ -30,12 +35,15 @@ export type Settings = {
   thinkingLevel: ThinkingLevel
   /** Agent 模式：聊天时允许模型调用本机终端执行命令 */
   agent: boolean
+  /** 启用 su：终端与 Agent 以 root 身份运行；默认关闭，需原生侧 root 通讯桥支撑 */
+  suEnabled: boolean
   search: boolean
   siderCollapsed: boolean
 }
 
 const KEYS = {
   apiKey: 'chat-demo:api-key',
+  deepseekModel: 'chat-demo:deepseek-model',
   customBaseUrl: 'chat-demo:custom-base-url',
   customApiKey: 'chat-demo:custom-api-key',
   customModel: 'chat-demo:custom-model',
@@ -46,6 +54,7 @@ const KEYS = {
   thinking: 'chat-demo:thinking',
   thinkingLevel: 'chat-demo:thinking-level',
   agent: 'chat-demo:agent',
+  suEnabled: 'chat-demo:su-enabled',
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
 } as const
@@ -118,6 +127,7 @@ const initialThinkingLevel = (): ThinkingLevel => {
 
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
+  deepseekModel: read(KEYS.deepseekModel) ?? DEFAULT_DEEPSEEK_MODEL,
   customBaseUrl: read(KEYS.customBaseUrl) ?? '',
   customApiKey: read(KEYS.customApiKey),
   customModel: read(KEYS.customModel) ?? '',
@@ -128,6 +138,7 @@ export const useSettings = create<Settings>(() => ({
   thinkingLevel: initialThinkingLevel(),
   thinking: initialThinkingLevel() !== 'off',
   agent: read(KEYS.agent) === 'true',
+  suEnabled: read(KEYS.suEnabled) === 'true',
   search: read(KEYS.search) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
 }))
@@ -156,6 +167,13 @@ export const setTtsVoice = (ttsVoice: TtsVoice) => {
 export const setApiKey = (apiKey: string | null) => {
   write(KEYS.apiKey, apiKey)
   useSettings.setState({ apiKey })
+}
+
+/** 选择 DeepSeek 官方接口使用的模型 */
+export const setDeepSeekModel = (deepseekModel: string) => {
+  const next = deepseekModel.trim() || DEFAULT_DEEPSEEK_MODEL
+  write(KEYS.deepseekModel, next)
+  useSettings.setState({ deepseekModel: next })
 }
 
 export type CustomEndpoint = { baseUrl: string; apiKey: string | null; model: string }
@@ -200,6 +218,12 @@ export const setThinkingLevel = (thinkingLevel: ThinkingLevel) => {
 export const setAgent = (agent: boolean) => {
   write(KEYS.agent, String(agent))
   useSettings.setState({ agent })
+}
+
+/** 只改本地偏好；原生开关由 rootBridge.ts 的 applyRootBridgeEnabled 同步 */
+export const setSuEnabled = (suEnabled: boolean) => {
+  write(KEYS.suEnabled, String(suEnabled))
+  useSettings.setState({ suEnabled })
 }
 
 export const setSearch = (search: boolean) => {

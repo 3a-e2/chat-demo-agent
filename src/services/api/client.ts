@@ -98,6 +98,33 @@ export const verifyApiKey = async (apiKey: string, signal?: AbortSignal): Promis
   })
 }
 
+/** GET /models 拉取官方可用模型列表（OpenAI 兼容格式），供设置页选择模型 */
+export const fetchModelList = async (apiKey: string, signal?: AbortSignal): Promise<string[]> => {
+  const response = await request(`${API_ORIGIN}/models`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    signal,
+  })
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new ApiError('protocol', { key: 'deepseekModelsFetchEmpty' })
+  }
+  const data = (body as { data?: unknown } | null)?.data
+  const ids = Array.isArray(data)
+    ? data.flatMap((item) => {
+        const id = (item as { id?: unknown } | null)?.id
+        return typeof id === 'string' && id.trim() ? [id.trim()] : []
+      })
+    : []
+  const unique = [...new Set(ids)]
+  if (unique.length === 0) {
+    throw new ApiError('protocol', { key: 'deepseekModelsFetchEmpty' })
+  }
+  return unique
+}
+
 /**
  * POST /anthropic/v1/files 上传附件（不设过期时间，会话里的历史附件一直可用）。
  * purpose 为 null 时不传该字段（图片）；purpose 必须排在 file 之前。

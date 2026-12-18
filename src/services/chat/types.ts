@@ -95,6 +95,8 @@ export type AssistantMessage = MessageBranch & {
   createdAt: number
   /** 未记录模型时为 null，续写使用当前默认模型。 */
   model: ChatModel | null
+  /** 本轮请求走的接口；缺省（旧数据）视为 DeepSeek 官方接口。用量统计只算 DeepSeek。 */
+  provider?: 'deepseek' | 'custom'
   /** 请求时是否开启深度思考 */
   thinking?: boolean
   /** 请求时是否声明 deepseek_web_search；关闭时仍声明 deepseek_read_url */

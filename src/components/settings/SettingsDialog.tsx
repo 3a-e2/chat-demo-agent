@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   IconDarkOutline16,
   IconDataOutline16,
@@ -17,31 +17,37 @@ import {
   exportHistory,
   importHistory,
 } from '../../services/chat/backup.js'
-import { useIsMobile } from '../../app/viewport.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
   isChineseBrowser,
   setLocale,
   setLocation,
+  setSuEnabled,
   setThemePreference,
   setTtsVoice,
   useSettings,
   type ThemePreference,
 } from '../../services/settings.js'
+import {
+  applyRootBridgeEnabled,
+  getRootBridgeStatus,
+  hasRootBridge,
+} from '../../services/rootBridge.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
-import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
+import { useApiKeyEditor } from './ApiKeyField.js'
+import { DeepSeekSection } from './DeepSeekSection.js'
 import { CustomApiSection } from './CustomApiSection.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
 /**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）、「数据管理」（API Key、导入、导出、删除）
- * 与「第三方接口」（OpenAI 兼容地址、密钥、模型）。
+ * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）、「模型与接口」（DeepSeek 官方接口、第三方接口）、
+ * 「数据管理」（导入、导出、删除）与「关于」。
  * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
  */
 export const SettingsDialog = () => {
@@ -55,8 +61,8 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     label: 'settingDialogAsideGeneralOptionLabel',
     icon: <IconSettingsOutline16 />,
   },
+  { value: 'model', label: 'settingDialogAsideModelOptionLabel', icon: <IconLinkOutline16 /> },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
-  { value: 'custom', label: 'settingDialogAsideCustomOptionLabel', icon: <IconLinkOutline16 /> },
   { value: 'about', label: 'aboutSectionLabel', icon: <IconInfoOutline16 /> },
 ]
 
@@ -70,7 +76,6 @@ const ABOUT = {
 
 const SettingsContent = () => {
   const t = useTranslate()
-  const isMobile = useIsMobile()
   // 打开时按调用方指定的分组选中，之后在弹窗内切换
   const [section, setSection] = useState(() => useSettingsDialog.getState().section)
   // 切换分组不丢失正在输入的 API Key 与导入状态
@@ -113,15 +118,18 @@ const SettingsContent = () => {
               <ThemeSetting />
               <LocaleSetting />
               <TtsVoiceSetting />
+              <SuSetting />
               <LocationSetting />
             </>
-          ) : section === 'custom' ? (
-            <CustomApiSection />
+          ) : section === 'model' ? (
+            <>
+              <DeepSeekSection editor={apiKeyEditor} />
+              <CustomApiSection />
+            </>
           ) : section === 'about' ? (
             <AboutSection />
           ) : (
             <>
-              <ApiKeyField editor={apiKeyEditor} />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
@@ -139,7 +147,6 @@ const SettingsContent = () => {
                   </Button>
                 }
               />
-              {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
             </>
           )}
         </div>
@@ -304,6 +311,80 @@ const LocaleSetting = () => {
           ]}
           onChange={setLocale}
         />
+      }
+    />
+  )
+}
+
+/** 启用 su：默认关闭。切换时同步原生 root 通讯桥，成功才写本地偏好 */
+const SuSetting = () => {
+  const t = useTranslate()
+  const suEnabled = useSettings((state) => state.suEnabled)
+  const [supported, setSupported] = useState(() => hasRootBridge())
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    const refresh = async () => {
+      const status = await getRootBridgeStatus()
+      if (cancelled) {
+        return
+      }
+      setSupported(status ? status.supported : hasRootBridge())
+      // 本地开关开着但原生桥没同步上（比如刚被系统杀掉），按开关状态再拉一次
+      if (status?.supported && !status.enabled && useSettings.getState().suEnabled) {
+        const result = await applyRootBridgeEnabled(true)
+        if (!cancelled && result && !result.ok) {
+          setSuEnabled(false)
+          showToast({ key: 'settingsSuFailed', type: 'error' })
+        }
+      }
+    }
+    void refresh()
+    window.addEventListener('app:su-status', refresh)
+    return () => {
+      cancelled = true
+      window.removeEventListener('app:su-status', refresh)
+    }
+  }, [])
+
+  const toggle = async () => {
+    if (busy) {
+      return
+    }
+    setBusy(true)
+    const next = !suEnabled
+    const result = await applyRootBridgeEnabled(next)
+    setBusy(false)
+    if (!result) {
+      showToast({ key: 'settingsSuUnavailable', type: 'error' })
+      return
+    }
+    if (next && !result.ok) {
+      showToast({ key: 'settingsSuFailed', type: 'error' })
+      return
+    }
+    setSupported(true)
+    setSuEnabled(next)
+  }
+
+  return (
+    <SettingCell
+      label={t('settingsSuLabel')}
+      description={supported ? t('settingsSuDescription') : t('settingsSuUnavailable')}
+      status={null}
+      action={
+        <button
+          type="button"
+          role="switch"
+          aria-checked={suEnabled}
+          aria-label={t('settingsSuLabel')}
+          disabled={!supported || busy}
+          className={clsx(styles.switch, suEnabled && styles.switchOn)}
+          onClick={() => void toggle()}
+        >
+          <span className={styles.switchThumb} />
+        </button>
       }
     />
   )

@@ -1,7 +1,7 @@
 import { translate } from '../../i18n/index.js'
 import type { MessageUsage } from '../api/types.js'
 import { getVisibleMessages } from './branches.js'
-import type { Session } from './types.js'
+import type { AssistantMessage, Session } from './types.js'
 
 /**
  * 界面上统一使用的用量口径：
@@ -31,11 +31,17 @@ export const addUsage = (a: UsageTotals, b: UsageTotals): UsageTotals => ({
   output: a.output + b.output,
 })
 
-/** 当前分支上所有回答的合计，与界面看到的这段对话一致。 */
+/**
+ * 单条回答的用量。只统计 DeepSeek 官方接口的回复，第三方自定义接口的用量不计入。
+ */
+export const messageUsage = (message: AssistantMessage): UsageTotals =>
+  message.provider === 'custom' ? EMPTY_USAGE : toUsageTotals(message.usage)
+
+/** 当前分支上 DeepSeek 回答的合计，与界面看到的这段对话一致。 */
 export const sessionUsage = (session: Session): UsageTotals =>
   getVisibleMessages(session).reduce(
     (total, message) =>
-      message.role === 'assistant' ? addUsage(total, toUsageTotals(message.usage)) : total,
+      message.role === 'assistant' ? addUsage(total, messageUsage(message)) : total,
     EMPTY_USAGE
   )
 

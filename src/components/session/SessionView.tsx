@@ -4,6 +4,7 @@ import { useTranslate } from '../../i18n/index.js'
 import type { Session } from '../../services/chat/types.js'
 import { sessionUsage } from '../../services/chat/usage.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
+import { SearchNotice } from '../chatInput/SearchNotice.js'
 import { MessageList } from '../messages/MessageList.js'
 import { UsageStats } from '../messages/UsageStats.js'
 import { MobileHeader } from './MobileHeader.js'
@@ -43,6 +44,7 @@ export const SessionView = ({
         footer={
           <div className={styles.inputContainer}>
             <ChatInput sessionId={session.id} />
+            <SearchNotice />
             <div className={styles.caveat}>{t('contentCaveat')}</div>
           </div>
         }

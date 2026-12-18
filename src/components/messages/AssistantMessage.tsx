@@ -11,7 +11,7 @@ import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
 import { exportChat, exportMessage } from '../../services/chat/export.js'
-import { toUsageTotals } from '../../services/chat/usage.js'
+import { messageUsage } from '../../services/chat/usage.js'
 import { Menu } from '../base/Menu.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
@@ -65,10 +65,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   const copyText = responseText || notice?.text
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   // 本条回答的用量（续写后为累计值），常显在操作按钮旁
-  const usage = toUsageTotals(message.usage)
+  const usage = messageUsage(message)
   const summaryEntry = `${message.id}-summary`
   return (
-    <div className={styles.message}>
+    <div className={styles.message} data-message-id={message.id}>
       {refused ? null : (
         <ReplyArea
           message={message}
@@ -113,7 +113,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 <button
                   type="button"
                   className={styles.noticeAction}
-                  onClick={() => openSettings('data')}
+                  onClick={() => openSettings('model')}
                 >
                   {t('changeApiKey')}
                 </button>

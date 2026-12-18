@@ -14,6 +14,24 @@ type SettingsLike = Pick<Settings, 'apiKey' | 'customBaseUrl' | 'customApiKey' |
 /** 去掉末尾斜杠，避免拼出 //chat/completions */
 export const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, '')
 
+/** 本机回环地址：本地跑的模型服务（Ollama / vLLM / LM Studio 等）通常不需要 API Key */
+export const isLoopbackUrl = (value: string): boolean => {
+  try {
+    const host = new URL(normalizeBaseUrl(value)).hostname.toLowerCase()
+    return (
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host === '0.0.0.0' ||
+      host === '10.0.2.2' ||
+      /^127\./.test(host) ||
+      host.endsWith('.localhost')
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * 选择本次请求使用哪个接口：
  * - 第三方接口的地址与 Key 都填了 → 用第三方（模型留空时取默认值）；
@@ -23,11 +41,12 @@ export const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, 
 export const resolveProvider = (settings: SettingsLike = useSettings.getState()): ChatProvider | null => {
   const baseUrl = normalizeBaseUrl(settings.customBaseUrl)
   const customApiKey = settings.customApiKey?.trim() ?? ''
-  if (baseUrl && customApiKey) {
+  // 回环地址的本地模型服务允许不填密钥，请求时用一个占位值
+  if (baseUrl && (customApiKey || isLoopbackUrl(baseUrl))) {
     return {
       kind: 'custom',
       baseUrl,
-      apiKey: customApiKey,
+      apiKey: customApiKey || 'local',
       model: settings.customModel.trim() || DEFAULT_CUSTOM_MODEL,
     }
   }
@@ -37,6 +56,20 @@ export const resolveProvider = (settings: SettingsLike = useSettings.getState())
 
 /** 是否已经配置了可用的接口（DeepSeek 或第三方） */
 export const hasProvider = (settings?: SettingsLike) => resolveProvider(settings) !== null
+
+/**
+ * 官方服务端联网工具（deepseek_web_search / deepseek_read_url）目前仅 Flash 系列模型支持；
+ * Pro 等非 Flash 模型只能改用客户端 Bing 搜索。
+ */
+export const supportsOfficialWebTools = (model: string) =>
+  /flash/i.test(model)
+
+/**
+ * 时间快照消息（latest_reminder）同样只有 Flash 系列支持；
+ * Pro 等模型带上它会直接报 latest_reminder message is unavailable。
+ */
+export const supportsLatestReminder = (model: string) =>
+  /flash/i.test(model)
 
 /** 当前是否走第三方接口；附件、Agent、联网搜索都据此降级 */
 export const isCustomProvider = (settings?: SettingsLike) =>

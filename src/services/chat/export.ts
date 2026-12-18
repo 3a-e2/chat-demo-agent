@@ -8,8 +8,8 @@ import {
   EMPTY_USAGE,
   addUsage,
   hasUsage,
+  messageUsage,
   sessionUsage,
-  toUsageTotals,
   usageText,
   type UsageTotals,
 } from './usage.js'
@@ -80,7 +80,7 @@ const pushMessage = (lines: string[], message: Message, level: 2 | 3) => {
     return
   }
   lines.push(`${heading} ${translate('exportRoleAssistant')} · ${readTime(message.createdAt)}`, '')
-  const usage = toUsageTotals(message.usage)
+  const usage = messageUsage(message)
   if (hasUsage(usage)) {
     lines.push(`*${translate('usageTitle')}：${usageText(usage)}*`, '')
   }
@@ -93,7 +93,7 @@ const sessionTitle = (session: Session) => session.title.trim() || translate('ex
 const sumUsage = (messages: Message[]): UsageTotals =>
   messages.reduce(
     (total, message) =>
-      message.role === 'assistant' ? addUsage(total, toUsageTotals(message.usage)) : total,
+      message.role === 'assistant' ? addUsage(total, messageUsage(message)) : total,
     EMPTY_USAGE
   )
 

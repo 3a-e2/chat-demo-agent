@@ -2,14 +2,17 @@ import clsx from 'clsx'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
+  IconCloseOutline16,
   IconDownloadOutline16,
   IconPanelLeftOutline16,
+  IconSearchOutline16,
   IconSettingsOutline16,
   IconTerminalOutline16,
   NewChatIcon,
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
+import { searchSessionContents, type SessionSearchMatch } from '../../services/chat/db.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
 import { exportAllChats } from '../../services/chat/export.js'
 import type { SessionSummary } from '../../services/chat/types.js'
@@ -29,9 +32,58 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const sessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
   const [now, setNow] = useState(Date.now)
-  const groups = useMemo(() => groupSessions(sessions, now, t), [sessions, now, t])
+  const [query, setQuery] = useState('')
+  const [contentMatches, setContentMatches] = useState<Map<string, SessionSearchMatch>>(new Map())
+  const [searching, setSearching] = useState(false)
+  const keyword = query.trim()
+  const needle = keyword.toLocaleLowerCase()
+  // 标题按摘要同步筛，正文命中交给数据库按关键词去扫（防抖 + 丢弃过期结果）。
+  const matched = useMemo(
+    () =>
+      needle
+        ? sessions.filter(
+            (session) =>
+              (session.title || t('untitledChat')).toLocaleLowerCase().includes(needle) ||
+              contentMatches.has(session.id)
+          )
+        : sessions,
+    [sessions, needle, contentMatches, t]
+  )
+  const groups = useMemo(() => groupSessions(matched, now, t), [matched, now, t])
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
+
+  useEffect(() => {
+    setContentMatches(new Map())
+    if (!needle) {
+      setSearching(false)
+      return
+    }
+    let cancelled = false
+    setSearching(true)
+    const timer = setTimeout(() => {
+      void searchSessionContents(needle)
+        .then((result) => {
+          if (!cancelled) {
+            setContentMatches(result)
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setContentMatches(new Map())
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setSearching(false)
+          }
+        })
+    }, 200)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [needle])
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
@@ -82,6 +134,35 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </span>
         {t('newChat')}
       </button>
+      <div className={styles.search}>
+        <span className={styles.searchIcon}>
+          <IconSearchOutline16 />
+        </span>
+        <input
+          type="search"
+          className={styles.searchInput}
+          value={query}
+          placeholder={t('sessionSearchPlaceholder')}
+          aria-label={t('sessionSearchPlaceholder')}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && query) {
+              event.stopPropagation()
+              setQuery('')
+            }
+          }}
+        />
+        {query ? (
+          <button
+            type="button"
+            className={styles.searchClear}
+            aria-label={t('sessionSearchClear')}
+            onClick={() => setQuery('')}
+          >
+            <IconCloseOutline16 />
+          </button>
+        ) : null}
+      </div>
       <div className={styles.listWrap}>
         <div className={styles.list}>
           {groups.map((group) => (
@@ -92,11 +173,16 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   key={session.id}
                   session={session}
                   active={session.id === activeId}
+                  keyword={needle}
+                  match={contentMatches.get(session.id)}
                   onDelete={() => setDeleting(session)}
                 />
               ))}
             </div>
           ))}
+          {needle && !searching && matched.length === 0 ? (
+            <div className={styles.empty}>{t('sessionSearchEmpty')}</div>
+          ) : null}
         </div>
       </div>
       <div className={styles.bottom}>

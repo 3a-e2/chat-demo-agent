@@ -236,7 +236,10 @@ const nativeShell = async (
   if (options?.signal?.aborted) {
     throw abortError()
   }
-  const result = await plugin.execute!(request)
+  if (typeof plugin.execute !== 'function') {
+    throw new Error('Native shell plugin is unavailable')
+  }
+  const result = await plugin.execute(request)
   return {
     exitCode: result.exitCode ?? 0,
     stdout: clip(result.stdout ?? ''),
