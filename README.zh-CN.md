@@ -9,27 +9,6 @@
 
 首次使用时，请在设置中填写 API Key：可以使用 DeepSeek 官方接口，也可以使用兼容 OpenAI 的第三方接口或本地模型。
 
-## 运行
-
-准备 Node.js 22.12+ 和 pnpm：
-
-```sh
-git clone https://github.com/3a-e2/chat-demo-agent.git
-cd chat-demo-agent
-pnpm install
-pnpm dev
-```
-
-打开 http://localhost:8090 。
-
-生成静态产物：
-
-```sh
-pnpm build
-```
-
-产物位于 `dist/`，可部署到静态服务器，也可直接打开 `dist/index.html`。直接打开时，浏览器和 API 服务需允许 `file://` 页面的存储与跨域请求。
-
 ## 功能
 
 - 多会话、自动标题、重命名与删除；编辑提问、重新生成和切换消息分支。
@@ -50,6 +29,27 @@ Android 版本（包名 `com.deepseek.web`，当前版本 2.3.1）使用 Capacit
 - Ubuntu rootfs 随 APK 打包，首次使用时释放到应用私有目录，支持 `apt`。
 - Android 原生终端直接运行 `/system/bin/sh`，工作目录在应用私有目录。
 - 本地构建：`cd android && ./gradlew :app:assembleDebug --offline`；架构说明与注意事项见 [android/CONTEXT.md](android/CONTEXT.md)。
+
+## 运行
+
+准备 Node.js 22.12+ 和 pnpm：
+
+```sh
+git clone https://github.com/3a-e2/chat-demo-agent.git
+cd chat-demo-agent
+pnpm install
+pnpm dev
+```
+
+打开 http://localhost:8090 。
+
+生成静态产物：
+
+```sh
+pnpm build
+```
+
+产物位于 `dist/`，可部署到静态服务器，也可直接打开 `dist/index.html`。直接打开时，浏览器和 API 服务需允许 `file://` 页面的存储与跨域请求。
 
 ## 数据
 
