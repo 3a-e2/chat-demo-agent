@@ -1,4 +1,4 @@
-# chat-demo
+# chat-demo-agent
 
 English | [简体中文](README.zh-CN.md)
 
@@ -93,3 +93,7 @@ android/               Capacitor Android project, terminal plugins, and shell ex
 ## License
 
 [MIT](LICENSE). The build copies the license to `dist/LICENSE`; include it when distributing the app. Third-party dependencies are subject to their own licenses.
+
+## Acknowledgements
+
+This project started from [deepseek-ai/chat-demo](https://github.com/deepseek-ai/chat-demo). Thanks to the original project and its contributors.
