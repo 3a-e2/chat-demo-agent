@@ -1,4 +1,4 @@
-# chat-demo
+# chat-demo-agent
 
 [English](README.md) | 简体中文
 
@@ -93,3 +93,7 @@ android/               Capacitor Android 工程、终端插件与 Shell 执行�
 ## 许可证
 
 [MIT](LICENSE)。构建会将许可证复制到 `dist/LICENSE`，分发时请一并保留；第三方依赖遵循各自的许可证。
+
+## 致谢
+
+本项目基于 [deepseek-ai/chat-demo](https://github.com/deepseek-ai/chat-demo) 起步，感谢原项目及其贡献者。
