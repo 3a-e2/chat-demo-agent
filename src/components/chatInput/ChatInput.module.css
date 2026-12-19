@@ -261,6 +261,10 @@
   display: none;
 }
 
+.collapsedToggles .envToggle .toggleLabel {
+  display: inline;
+}
+
 .toggle {
   display: inline-flex;
   flex-shrink: 0;

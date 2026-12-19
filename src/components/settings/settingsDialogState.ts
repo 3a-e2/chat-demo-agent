@@ -3,8 +3,8 @@ import { hasProvider } from '../../services/api/provider.js'
 import { translate } from '../../i18n/index.js'
 import { showToast } from '../base/toastState.js'
 
-/** 设置弹窗的分组：通用设置 / 模型与接口 / 数据管理 / 关于 */
-export type SettingsSection = 'general' | 'model' | 'data' | 'about'
+/** 设置弹窗的分组：通用设置 / 模型与接口 / AI 管理 / 终端管理 / 数据管理 / 关于 */
+export type SettingsSection = 'general' | 'model' | 'ai' | 'terminal' | 'data' | 'about'
 
 /** 设置弹窗：侧边栏底部、没有 API Key 时的操作与 401 提示都可以打开；section 为打开时选中的分组 */
 export const useSettingsDialog = create(() => ({

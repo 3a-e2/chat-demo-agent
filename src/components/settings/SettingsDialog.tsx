@@ -5,10 +5,12 @@ import {
   IconDataOutline16,
   IconInfoOutline16,
   IconDownloadOutline16,
+  IconEditOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
   IconLinkOutline16,
   IconSettingsOutline16,
+  IconTerminalOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
 import {
@@ -23,10 +25,14 @@ import {
   isChineseBrowser,
   setLocale,
   setLocation,
+  setProviderMode,
   setSuEnabled,
+  setSystemPromptInject,
   setThemePreference,
   setTtsVoice,
   useSettings,
+  type ProviderMode,
+  type TerminalEnv,
   type ThemePreference,
 } from '../../services/settings.js'
 import {
@@ -35,6 +41,12 @@ import {
   hasRootBridge,
 } from '../../services/rootBridge.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
+import {
+  backupNativeTerminal,
+  hasNativeTerminal,
+  openNativeTerminal,
+  restoreNativeTerminal,
+} from '../agent/terminalBridge.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
@@ -47,7 +59,7 @@ import styles from './Settings.module.css'
 
 /**
  * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）、「模型与接口」（DeepSeek 官方接口、第三方接口）、
- * 「数据管理」（导入、导出、删除）与「关于」。
+ * 「AI 管理」（提示词注入）、「终端管理」、「数据管理」（导入、导出、删除）与「关于」。
  * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
  */
 export const SettingsDialog = () => {
@@ -62,6 +74,12 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     icon: <IconSettingsOutline16 />,
   },
   { value: 'model', label: 'settingDialogAsideModelOptionLabel', icon: <IconLinkOutline16 /> },
+  { value: 'ai', label: 'settingDialogAsideAiOptionLabel', icon: <IconEditOutline16 /> },
+  {
+    value: 'terminal',
+    label: 'settingDialogAsideTerminalOptionLabel',
+    icon: <IconTerminalOutline16 />,
+  },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
   { value: 'about', label: 'aboutSectionLabel', icon: <IconInfoOutline16 /> },
 ]
@@ -74,10 +92,205 @@ const ABOUT = {
   contactEmail: '1817607408@qq.com',
 }
 
+const providerOptions: { value: ProviderMode; label: TranslationKey }[] = [
+  { value: 'deepseek', label: 'providerModeDeepSeek' },
+  { value: 'custom', label: 'providerModeCustom' },
+]
+
+/** 接口来源：明确选择官方或第三方，结果立即持久化，不再靠第三方留空来推断 */
+const ProviderSetting = () => {
+  const t = useTranslate()
+  const providerMode = useSettings((state) => state.providerMode)
+  const label = t('providerModeLabel')
+  return (
+    <div className={styles.cell}>
+      <div className={styles.apiKey}>
+        <div className={styles.label}>{label}</div>
+        <div role="radiogroup" aria-label={label} className={styles.providerOptions}>
+          {providerOptions.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={providerMode === option.value}
+              className={clsx(
+                styles.providerOption,
+                providerMode === option.value && styles.providerOptionSelected
+              )}
+              onClick={() => setProviderMode(option.value)}
+            >
+              {t(option.label)}
+            </button>
+          ))}
+        </div>
+        <div className={styles.description}>
+          {providerMode === 'deepseek'
+            ? t('providerModeDeepSeekHint')
+            : t('providerModeCustomHint')}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** AI 管理：目前只有提示词注入，保存后每次请求都会拼进 system */
+const AiSection = () => {
+  const t = useTranslate()
+  const saved = useSettings((state) => state.systemPromptInject)
+  const [value, setValue] = useState(saved)
+  const save = () => {
+    const next = value.trim()
+    setSystemPromptInject(next)
+    setValue(next)
+    showToast({ key: 'customApiSaved' })
+  }
+  return (
+    <div className={styles.cell}>
+      <div className={styles.apiKey}>
+        <div className={styles.label}>{t('aiPromptInjectTitle')}</div>
+        <div className={styles.description}>{t('aiPromptInjectDescription')}</div>
+        <textarea
+          className={styles.promptTextarea}
+          rows={6}
+          spellCheck={false}
+          placeholder={t('aiPromptInjectPlaceholder')}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+        />
+        <div className={styles.customFooter}>
+          <span className={styles.description}>
+            {saved.trim()
+              ? t('aiPromptInjectActive', { count: saved.trim().length })
+              : t('aiPromptInjectEmpty')}
+          </span>
+          <button type="button" className={styles.saveButton} onClick={save}>
+            {t('customApiSave')}
+          </button>
+        </div>
+        <div className={styles.description}>{t('aiPromptInjectHint')}</div>
+      </div>
+    </div>
+  )
+}
+
+/** 终端管理：原生终端两个入口，proot Ubuntu 与 Android 原生 shell 各开各的窗口 */
+const TerminalSection = () => {
+  const t = useTranslate()
+  const [busy, setBusy] = useState<'backup' | 'restore' | null>(null)
+  const open = async (mode: TerminalEnv) => {
+    if (!hasNativeTerminal()) {
+      showToast(t('agentTerminalWebOnly'))
+      return
+    }
+    if (!(await openNativeTerminal(mode))) {
+      showToast(t('agentTerminalWebOnly'))
+    }
+  }
+  const backup = async () => {
+    if (!hasNativeTerminal()) {
+      showToast(t('agentTerminalWebOnly'))
+      return
+    }
+    setBusy('backup')
+    try {
+      const path = await backupNativeTerminal()
+      showToast(
+        path
+          ? t('terminalBackupSaved', { path })
+          : t('terminalBackupFailed', { message: t('agentTerminalWebOnly') })
+      )
+    } catch (error) {
+      showToast(
+        t('terminalBackupFailed', {
+          message: error instanceof Error ? error.message : String(error),
+        })
+      )
+    } finally {
+      setBusy(null)
+    }
+  }
+  const restore = async () => {
+    if (!hasNativeTerminal()) {
+      showToast(t('agentTerminalWebOnly'))
+      return
+    }
+    setBusy('restore')
+    try {
+      const result = await restoreNativeTerminal()
+      if (result?.restored) {
+        showToast(t('terminalRestoreDone'))
+      }
+    } catch (error) {
+      showToast(
+        t('terminalRestoreFailed', {
+          message: error instanceof Error ? error.message : String(error),
+        })
+      )
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <>
+      <SettingCell
+        label={t('settingsTerminalUbuntu')}
+        description={t('settingsTerminalUbuntuDesc')}
+        status={null}
+        action={
+          <Button variant="outlined" size="m" onClick={() => void open('ubuntu')}>
+            {t('agentTerminalOpen')}
+          </Button>
+        }
+      />
+      <SettingCell
+        label={t('settingsTerminalAndroid')}
+        description={t('settingsTerminalAndroidDesc')}
+        status={null}
+        action={
+          <Button variant="outlined" size="m" onClick={() => void open('android')}>
+            {t('agentTerminalOpen')}
+          </Button>
+        }
+      />
+      <SettingCell
+        label={t('terminalBackupTitle')}
+        description={t('terminalBackupDesc')}
+        status={null}
+        action={
+          <Button
+            variant="outlined"
+            size="m"
+            disabled={busy !== null}
+            onClick={() => void backup()}
+          >
+            {busy === 'backup' ? t('terminalBackupBusy') : t('terminalBackupAction')}
+          </Button>
+        }
+      />
+      <SettingCell
+        label={t('terminalRestoreTitle')}
+        description={t('terminalRestoreDesc')}
+        status={null}
+        action={
+          <Button
+            variant="outlined"
+            size="m"
+            disabled={busy !== null}
+            onClick={() => void restore()}
+          >
+            {busy === 'restore' ? t('terminalRestoreBusy') : t('terminalRestoreAction')}
+          </Button>
+        }
+      />
+    </>
+  )
+}
+
 const SettingsContent = () => {
   const t = useTranslate()
   // 打开时按调用方指定的分组选中，之后在弹窗内切换
   const [section, setSection] = useState(() => useSettingsDialog.getState().section)
+  const providerMode = useSettings((state) => state.providerMode)
   // 切换分组不丢失正在输入的 API Key 与导入状态
   const apiKeyEditor = useApiKeyEditor()
   const historyImport = useHistoryImport()
@@ -123,9 +336,17 @@ const SettingsContent = () => {
             </>
           ) : section === 'model' ? (
             <>
-              <DeepSeekSection editor={apiKeyEditor} />
-              <CustomApiSection />
+              <ProviderSetting />
+              {providerMode === 'deepseek' ? (
+                <DeepSeekSection editor={apiKeyEditor} />
+              ) : (
+                <CustomApiSection />
+              )}
             </>
+          ) : section === 'ai' ? (
+            <AiSection />
+          ) : section === 'terminal' ? (
+            <TerminalSection />
           ) : section === 'about' ? (
             <AboutSection />
           ) : (

@@ -16,11 +16,13 @@ export const SearchNotice = () => {
   const t = useTranslate()
   const model = useSettings((state) => state.deepseekModel)
   const search = useSettings((state) => state.search)
+  const providerMode = useSettings((state) => state.providerMode)
   const customBaseUrl = useSettings((state) => state.customBaseUrl)
   const customApiKey = useSettings((state) => state.customApiKey)
   const current = model.trim() || DEFAULT_DEEPSEEK_MODEL
   const customActive = isCustomProvider({
     apiKey: null,
+    providerMode,
     customBaseUrl,
     customApiKey,
     customModel: '',

@@ -14,7 +14,12 @@ import { cancelUpload, describeUploadError, uploadAttachment, useUploads } from 
 import { runAgent } from '../agent/loop.js'
 import { AGENT_TOOLS, SEARCH_TOOLS } from '../agent/tools.js'
 import { showToast } from '../../components/base/toastState.js'
-import { useSettings, THINKING_BUDGETS, DEFAULT_DEEPSEEK_MODEL } from '../settings.js'
+import {
+  useSettings,
+  THINKING_BUDGETS,
+  DEFAULT_DEEPSEEK_MODEL,
+  setThinkingLevel,
+} from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
@@ -51,10 +56,38 @@ const currentModel = (): ChatModel => {
 /** 所有生成请求统一携带的助手身份说明 */
 const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 /** 启用 su 时追加：告诉模型命令自带 root，不用再套一层 su */
+const SHELL_REAL_CALL_PROMPT =
+  '当用户明确要求使用 shell 或终端执行命令时，必须真正调用 execute_shell 工具执行；不能只在回复里假装调用、只贴命令不执行，或凭空编造命令输出。'
+/** 启用 su 时追加：告诉模型命令自带 root，不用再套一层 su */
 const SU_SYSTEM_PROMPT =
-  '当前设备已 Root 且已启用 su：execute_shell 执行的命令会以 root 身份在 Linux 环境中运行，需要系统权限时直接执行即可，不用在命令里再调用 su。'
-const systemPrompt = () =>
-  useSettings.getState().suEnabled ? SYSTEM_PROMPT + SU_SYSTEM_PROMPT : SYSTEM_PROMPT
+  '当前设备已 Root 且已启用 su：execute_shell 在 Ubuntu 环境中通过桥接以真 root 身份运行，需要系统权限时直接执行即可，不用在命令里再调用 su。'
+const systemPrompt = () => {
+  const { suEnabled, systemPromptInject, agent, aiTerminalEnv } = useSettings.getState()
+  const parts = [SYSTEM_PROMPT]
+  const injected = systemPromptInject.trim()
+  if (injected) parts.push(injected)
+  if (agent) {
+    parts.push(SHELL_REAL_CALL_PROMPT)
+    parts.push(
+      aiTerminalEnv === 'both'
+        ? 'execute_shell 当前为混用模式，同时有 Ubuntu 和 Android 原生两种环境：每次调用必须传 environment 参数——"ubuntu" 走 proot 挂载的 Ubuntu（Linux 工具、apt、python3 等），"android" 走 /system/bin/sh（访问手机系统与应用目录）。'
+        : aiTerminalEnv === 'android'
+          ? 'execute_shell 当前运行在 Android 原生 shell（/system/bin/sh）中，不是 Ubuntu。'
+          : 'execute_shell 当前运行在 proot 挂载的 Ubuntu 环境中。'
+    )
+  }
+  if (suEnabled) {
+    // su 只对 Ubuntu 生效，Android 原生 shell 不走 RootBridge，提示里别说反
+    if (aiTerminalEnv === 'ubuntu') {
+      parts.push(SU_SYSTEM_PROMPT)
+    } else if (aiTerminalEnv === 'both') {
+      parts.push(
+        '当前设备已 Root 且已启用 su：execute_shell 在 ubuntu 环境中通过桥接以真 root 身份运行，需要系统权限时直接执行；android 原生环境仍以应用身份运行，不走 su。'
+      )
+    }
+  }
+  return parts.join('\n\n')
+}
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
 /** 安全审核固定开启，所有请求都走扩展模式 */
@@ -1120,8 +1153,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         // 官方服务端联网工具只支持 Flash；Pro 等模型改用客户端 Bing 搜索
         const officialWebTools = provider.kind === 'deepseek' && supportsOfficialWebTools(model)
         const clientSearch = provider.kind === 'deepseek' && (initial.search ?? false) && !officialWebTools
-        // 第三方接口没有客户端工具调用能力，Agent 模式只在官方接口下生效
-        if ((settings.agent || clientSearch) && provider.kind !== 'custom') {
+        // 官方接口和第三方/本地 OpenAI 兼容接口都支持客户端工具调用（Agent shell 等）
+        if (settings.agent || clientSearch) {
           if (clientSearch) {
             showToast({ key: 'proSearchNotice' })
           }
@@ -1129,6 +1162,24 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             ...(settings.agent ? AGENT_TOOLS : []),
             ...(clientSearch ? SEARCH_TOOLS : []),
           ]
+          // 官方 Flash 同时开智能搜索和 Agent（execute_shell）时，接口要求必须开思考；
+          // 检测到这种情况且思考关着，就自动切到最低档 low，并让本次请求立刻用上
+          const forceThinking =
+            provider.kind === 'deepseek' &&
+            officialWebTools &&
+            (initial.search ?? false) &&
+            clientTools.length > 0
+          const effectiveThinking = (initial.thinking ?? false) || forceThinking
+          let thinkingBudget = effectiveThinking
+            ? (THINKING_BUDGETS[settings.thinkingLevel] ?? null)
+            : null
+          if (forceThinking && !(initial.thinking ?? false)) {
+            setThinkingLevel('low')
+            thinkingBudget = THINKING_BUDGETS.low
+            reply = { ...reply, thinking: true }
+            updateReply(sessionId, reply)
+            showToast({ key: 'agentSearchThinkingForced' })
+          }
           const schedule = () => {
             if (document.visibilityState === 'hidden') {
               flush()
@@ -1152,10 +1203,14 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             messages,
             signal: controller.signal,
             model,
-            thinking: initial.thinking ?? false,
-            thinkingBudget: THINKING_BUDGETS[settings.thinkingLevel] ?? null,
+            thinking: effectiveThinking,
+            thinkingBudget,
             clientTools,
             serverTools: officialWebTools ? serverTools(initial.search ?? false) : [],
+            stream:
+              provider.kind === 'custom'
+                ? (body) => streamCustomMessage(provider, body, controller.signal)
+                : undefined,
             onEvent: (event) => {
               reply = applyAgentEvent(reply, event, Date.now())
               schedule()

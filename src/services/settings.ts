@@ -7,8 +7,17 @@ export type Locale = 'zh-CN' | 'en-US'
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
+/** 接口来源：DeepSeek 官方 / 第三方 OpenAI 兼容接口 */
+export type ProviderMode = 'deepseek' | 'custom'
+
 /** 思考强度：off 关闭，low→max 预算递增 */
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'max'
+
+/** AI 执行命令时使用的终端环境：Ubuntu proot / Android 原生 shell */
+export type TerminalEnv = 'ubuntu' | 'android'
+
+/** AI 终端设置：固定用某一种，或 both 混用让 AI 自己按需挑 */
+export type AiTerminalEnv = TerminalEnv | 'both'
 
 export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'max']
 
@@ -23,7 +32,11 @@ export type Settings = {
   apiKey: string | null
   /** DeepSeek 官方接口选用的模型，空时回退 DEFAULT_DEEPSEEK_MODEL */
   deepseekModel: string
-  /** 第三方 OpenAI 兼容接口；三项都填了才启用，优先于 DeepSeek */
+  /** 当前选择的接口来源；显式选择，不再根据第三方配置是否留空来猜 */
+  providerMode: ProviderMode
+  /** 提示词注入：用户自定义文本，发请求时拼进 system */
+  systemPromptInject: string
+  /** 第三方 OpenAI 兼容接口配置 */
   customBaseUrl: string
   customApiKey: string | null
   customModel: string
@@ -35,6 +48,8 @@ export type Settings = {
   thinkingLevel: ThinkingLevel
   /** Agent 模式：聊天时允许模型调用本机终端执行命令 */
   agent: boolean
+  /** AI 终端环境：ubuntu 走 proot，android 走 /system/bin/sh，both 由 AI 每次自选 */
+  aiTerminalEnv: AiTerminalEnv
   /** 启用 su：终端与 Agent 以 root 身份运行；默认关闭，需原生侧 root 通讯桥支撑 */
   suEnabled: boolean
   search: boolean
@@ -44,6 +59,8 @@ export type Settings = {
 const KEYS = {
   apiKey: 'chat-demo:api-key',
   deepseekModel: 'chat-demo:deepseek-model',
+  providerMode: 'chat-demo:provider-mode',
+  systemPromptInject: 'chat-demo:system-prompt-inject',
   customBaseUrl: 'chat-demo:custom-base-url',
   customApiKey: 'chat-demo:custom-api-key',
   customModel: 'chat-demo:custom-model',
@@ -54,6 +71,7 @@ const KEYS = {
   thinking: 'chat-demo:thinking',
   thinkingLevel: 'chat-demo:thinking-level',
   agent: 'chat-demo:agent',
+  aiTerminalEnv: 'chat-demo:ai-terminal-env',
   suEnabled: 'chat-demo:su-enabled',
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
@@ -116,6 +134,17 @@ const initialThemePreference = (): ThemePreference => {
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
+/** 未保存过时兼容旧逻辑：第三方地址与密钥都填了就当第三方，否则官方 */
+const initialProviderMode = (): ProviderMode => {
+  const saved = read(KEYS.providerMode)
+  if (saved === 'deepseek' || saved === 'custom') {
+    return saved
+  }
+  const baseUrl = (read(KEYS.customBaseUrl) ?? '').trim()
+  const key = (read(KEYS.customApiKey) ?? '').trim()
+  return baseUrl && key ? 'custom' : 'deepseek'
+}
+
 /** 老版本只存了布尔开关，升级后按 true→high 迁移 */
 const initialThinkingLevel = (): ThinkingLevel => {
   const saved = read(KEYS.thinkingLevel)
@@ -128,6 +157,8 @@ const initialThinkingLevel = (): ThinkingLevel => {
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
   deepseekModel: read(KEYS.deepseekModel) ?? DEFAULT_DEEPSEEK_MODEL,
+  providerMode: initialProviderMode(),
+  systemPromptInject: read(KEYS.systemPromptInject) ?? '',
   customBaseUrl: read(KEYS.customBaseUrl) ?? '',
   customApiKey: read(KEYS.customApiKey),
   customModel: read(KEYS.customModel) ?? '',
@@ -138,6 +169,10 @@ export const useSettings = create<Settings>(() => ({
   thinkingLevel: initialThinkingLevel(),
   thinking: initialThinkingLevel() !== 'off',
   agent: read(KEYS.agent) === 'true',
+  aiTerminalEnv: (() => {
+    const saved = read(KEYS.aiTerminalEnv)
+    return saved === 'android' || saved === 'both' ? saved : 'ubuntu'
+  })(),
   suEnabled: read(KEYS.suEnabled) === 'true',
   search: read(KEYS.search) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
@@ -179,6 +214,16 @@ export const setDeepSeekModel = (deepseekModel: string) => {
 export type CustomEndpoint = { baseUrl: string; apiKey: string | null; model: string }
 
 /** 保存第三方接口的三项配置；留空即视为不使用 */
+export const setProviderMode = (providerMode: ProviderMode) => {
+  write(KEYS.providerMode, providerMode)
+  useSettings.setState({ providerMode })
+}
+
+export const setSystemPromptInject = (systemPromptInject: string) => {
+  write(KEYS.systemPromptInject, systemPromptInject)
+  useSettings.setState({ systemPromptInject })
+}
+
 export const setCustomEndpoint = ({
   baseUrl,
   apiKey,
@@ -213,6 +258,11 @@ export const setThinkingLevel = (thinkingLevel: ThinkingLevel) => {
   write(KEYS.thinkingLevel, thinkingLevel)
   write(KEYS.thinking, String(thinkingLevel !== 'off'))
   useSettings.setState({ thinkingLevel, thinking: thinkingLevel !== 'off' })
+}
+
+export const setAiTerminalEnv = (aiTerminalEnv: AiTerminalEnv) => {
+  write(KEYS.aiTerminalEnv, aiTerminalEnv)
+  useSettings.setState({ aiTerminalEnv })
 }
 
 export const setAgent = (agent: boolean) => {

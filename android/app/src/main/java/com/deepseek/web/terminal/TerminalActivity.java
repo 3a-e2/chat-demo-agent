@@ -57,6 +57,9 @@ public class TerminalActivity extends AppCompatActivity
 
     private static final String TAG = "DeepSeekTerminal";
 
+    /** true 表示 Android 原生 shell（/system/bin/sh），false 表示 proot Ubuntu */
+    private boolean nativeMode;
+
     private TerminalView terminalView;
     private TerminalSession session;
 
@@ -102,6 +105,7 @@ public class TerminalActivity extends AppCompatActivity
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        nativeMode = "android".equals(getIntent().getStringExtra("mode"));
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0d1117"));
@@ -150,7 +154,11 @@ public class TerminalActivity extends AppCompatActivity
             addExtraKeys();
             buildDrawer();
 
-            if (RootfsManager.isInstalled(this)) {
+            if (nativeMode) {
+                // Android 原生 shell 不需要 rootfs，也不碰 /sdcard 权限
+                startSession();
+                step("5. native session started");
+            } else if (RootfsManager.isInstalled(this)) {
                 startSessionOrAskStorage();
                 step("5. session started");
             } else if (RootfsManager.isBroken(this)) {
@@ -340,7 +348,7 @@ public class TerminalActivity extends AppCompatActivity
     private void startSession() {
         if (starting || session != null) return;   // onResume 与安装回调可能同时进来
         // 有活着的当前窗口就直接接回（页面被回收过、或从对话退回来），探针都不用重跑
-        TerminalSession alive = TermSessionService.activeSession();
+        TerminalSession alive = TermSessionService.activeSession(nativeMode ? "android" : "ubuntu");
         if (alive != null && alive.isRunning() && terminalView != null) {
             bindSession(alive);
             return;
@@ -348,9 +356,45 @@ public class TerminalActivity extends AppCompatActivity
         spawnSession();
     }
 
+    /** 新开一条 Android 原生 shell 会话，工作目录用应用私有的 files/home。 */
+    private void spawnNativeSession() {
+        starting = true;
+        if (root != null && terminalView != null) {
+            root.bringChildToFront(terminalView);
+            bringOverlaysToFront();
+        }
+        File home = new File(getFilesDir(), "home");
+        if (!home.isDirectory() && !home.mkdirs()) home = getFilesDir();
+        try {
+            String[] env = new String[]{
+                    "HOME=" + home.getAbsolutePath(),
+                    "TMPDIR=" + getCacheDir().getAbsolutePath(),
+                    "PATH=/system/bin:/system/xbin:/sbin:/vendor/bin:/usr/bin:/bin",
+                    "TERM=xterm-256color"
+            };
+            TerminalSession created = new TerminalSession(
+                    "/system/bin/sh",
+                    home.getAbsolutePath(),
+                    new String[]{"sh"},
+                    env,
+                    2000,
+                    this);
+            starting = false;
+            TermSessionService.add(this, created, "android");
+            bindSession(created);
+        } catch (Throwable e) {
+            starting = false;
+            showFatal(e);
+        }
+    }
+
     /** 新开一条 proot 会话。探针可能跑好几秒，全在工作线程。 */
     private void spawnSession() {
         if (starting) return;
+        if (nativeMode) {
+            spawnNativeSession();
+            return;
+        }
         starting = true;
         if (session != null) {
             // 新窗口要跑 proot 探针，几秒钟，给个即时反馈
@@ -438,7 +482,7 @@ public class TerminalActivity extends AppCompatActivity
                 2000,
                 this);
         // PTY 从这一刻起归服务所有，页面关掉也不会断，并且立刻成为「当前窗口」
-        TermSessionService.add(this, created);
+        TermSessionService.add(this, created, "ubuntu");
         bindSession(created);
     }
 
@@ -807,7 +851,7 @@ public class TerminalActivity extends AppCompatActivity
     protected void onResume() {
         super.onResume();
         // 从「所有文件访问」设置页回来，权限到手就把刚才没起的会话补上
-        if (askedAllFiles && session == null && !installing
+        if (!nativeMode && askedAllFiles && session == null && !installing
                 && RootfsManager.isInstalled(this) && !needsAllFilesAccess()) {
             startSessionOrAskStorage();
         }

@@ -44,12 +44,15 @@ public class TermSessionService extends Service {
         public final String id;
         public final TerminalSession session;
         public final String label;
+        /** 会话所属终端环境：ubuntu 或 android */
+        public final String mode;
         public final long createdAt;
 
-        Entry(String id, TerminalSession session, String label) {
+        Entry(String id, TerminalSession session, String label, String mode) {
             this.id = id;
             this.session = session;
             this.label = label;
+            this.mode = mode;
             this.createdAt = System.currentTimeMillis();
         }
 
@@ -78,6 +81,22 @@ public class TermSessionService extends Service {
         return entry == null ? null : entry.session;
     }
 
+    /** 只取指定环境（ubuntu / android）的当前会话，避免两个终端互相串会话 */
+    @Nullable
+    public static synchronized TerminalSession activeSession(@NonNull String mode) {
+        Entry entry = activeId == null ? null : SESSIONS.get(activeId);
+        if (entry != null && mode.equals(entry.mode)) {
+            return entry.session;
+        }
+        for (Entry e : SESSIONS.values()) {
+            if (mode.equals(e.mode) && e.running()) {
+                activeId = e.id;
+                return e.session;
+            }
+        }
+        return null;
+    }
+
     @Nullable
     public static synchronized String activeId() {
         return activeId;
@@ -89,10 +108,15 @@ public class TermSessionService extends Service {
 
     /** 新会话建好后交给服务看管，并设为当前窗口。 */
     public static Entry add(@NonNull Context context, @NonNull TerminalSession session) {
+        return add(context, session, "ubuntu");
+    }
+
+    public static Entry add(@NonNull Context context, @NonNull TerminalSession session, @NonNull String mode) {
         Entry entry;
         synchronized (TermSessionService.class) {
             serial++;
-            entry = new Entry(session.mHandle, session, "终端 " + serial);
+            String label = "android".equals(mode) ? "Android " + serial : "终端 " + serial;
+            entry = new Entry(session.mHandle, session, label, mode);
             SESSIONS.put(entry.id, entry);
             activeId = entry.id;
         }
@@ -134,6 +158,19 @@ public class TermSessionService extends Service {
             keepAlive(context);
         }
         return left;
+    }
+
+    /** 关掉某个终端环境（ubuntu / android）的全部会话，恢复备份前用 */
+    public static void closeAll(@NonNull Context context, @NonNull String mode) {
+        List<String> ids = new ArrayList<>();
+        synchronized (TermSessionService.class) {
+            for (Entry e : SESSIONS.values()) {
+                if (mode.equals(e.mode)) ids.add(e.id);
+            }
+        }
+        for (String id : ids) {
+            close(context, id);
+        }
     }
 
     /** 页面销毁时把回调摘掉，避免旧 Activity 被 session 引用住。会话本身不动。 */

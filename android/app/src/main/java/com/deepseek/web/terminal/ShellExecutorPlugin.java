@@ -37,6 +37,7 @@ public class ShellExecutorPlugin extends Plugin {
     @PluginMethod
     public void execute(PluginCall call) {
         final String command = call.getString("command", "").trim();
+        final String environment = call.getString("environment", "ubuntu");
         final String cwd = call.getString("cwd");
         final Integer timeoutMs = call.getInt("timeout_ms", DEFAULT_TIMEOUT);
         if (command.isEmpty()) {
@@ -45,7 +46,7 @@ public class ShellExecutorPlugin extends Plugin {
             return;
         }
         // Capacitor 的回调线程不一定适合长时间阻塞，自己开一个
-        new Thread(() -> call.resolve(run(command, cwd, clampTimeout(timeoutMs))), "shell-executor")
+        new Thread(() -> call.resolve(run(command, cwd, clampTimeout(timeoutMs), environment)), "shell-executor")
                 .start();
     }
 
@@ -54,16 +55,19 @@ public class ShellExecutorPlugin extends Plugin {
         return Math.min(timeoutMs, MAX_TIMEOUT);
     }
 
-    private JSObject run(String command, String cwd, int timeoutMs) {
+    private JSObject run(String command, String cwd, int timeoutMs, String environment) {
         long startedAt = System.currentTimeMillis();
         Context ctx = getContext();
-        if (!RootfsManager.isInstalled(ctx)) {
-            JSObject ret = error("还没有 Linux 环境，先打开终端装一次 Ubuntu", 127);
+        if (DANGEROUS.matcher(command).find()) {
+            JSObject ret = error("该命令被判为危险操作，已拒绝执行", 126);
             ret.put("durationMs", 0);
             return ret;
         }
-        if (DANGEROUS.matcher(command).find()) {
-            JSObject ret = error("该命令被判为危险操作，已拒绝执行", 126);
+        if ("android".equals(environment)) {
+            return runAndroid(ctx, command, cwd, timeoutMs, startedAt);
+        }
+        if (!RootfsManager.isInstalled(ctx)) {
+            JSObject ret = error("还没有 Linux 环境，先打开终端装一次 Ubuntu", 127);
             ret.put("durationMs", 0);
             return ret;
         }
@@ -148,6 +152,66 @@ public class ShellExecutorPlugin extends Plugin {
 
         Process process = null;
         try {
+            process = builder.start();
+            Drain out = new Drain(process.getInputStream());
+            Drain err = new Drain(process.getErrorStream());
+            out.start();
+            err.start();
+
+            boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                out.join(1_000);
+                err.join(1_000);
+                JSObject ret = error("命令超时（" + timeoutMs + "ms）", 124);
+                ret.put("stdout", out.text());
+                ret.put("stderr", err.text());
+                ret.put("durationMs", System.currentTimeMillis() - startedAt);
+                ret.put("cwd", workDir);
+                return ret;
+            }
+            out.join(2_000);
+            err.join(2_000);
+
+            JSObject ret = new JSObject();
+            ret.put("exitCode", process.exitValue());
+            ret.put("stdout", out.text());
+            ret.put("stderr", err.text());
+            ret.put("durationMs", System.currentTimeMillis() - startedAt);
+            ret.put("cwd", workDir);
+            ret.put("mock", false);
+            return ret;
+        } catch (Exception e) {
+            if (process != null) process.destroyForcibly();
+            JSObject ret = error("执行失败：" + e.getClass().getSimpleName() + " " + e.getMessage(), 1);
+            ret.put("durationMs", System.currentTimeMillis() - startedAt);
+            ret.put("cwd", workDir);
+            return ret;
+        }
+    }
+
+    /** Android 原生 shell：直接 /system/bin/sh -c，不经过 proot/rootfs */
+    private JSObject runAndroid(Context ctx, String command, String cwd, int timeoutMs, long startedAt) {
+        File dir = null;
+        if (cwd != null && !cwd.trim().isEmpty()) {
+            File candidate = new File(cwd.trim());
+            if (candidate.isDirectory()) dir = candidate;
+        }
+        if (dir == null) {
+            File home = new File(ctx.getFilesDir(), "home");
+            if (!home.isDirectory() && !home.mkdirs()) home = ctx.getFilesDir();
+            dir = home;
+        }
+        String workDir = dir.getAbsolutePath();
+        Process process = null;
+        try {
+            ProcessBuilder builder = new ProcessBuilder("/system/bin/sh", "-c", command);
+            builder.directory(dir);
+            builder.environment().put("HOME", workDir);
+            builder.environment().put("TMPDIR", ctx.getCacheDir().getAbsolutePath());
+            builder.environment().put("PATH", "/system/bin:/system/xbin:/sbin:/vendor/bin:/usr/bin:/bin");
+            builder.environment().put("TERM", "xterm-256color");
+            builder.redirectErrorStream(false);
             process = builder.start();
             Drain out = new Drain(process.getInputStream());
             Drain err = new Drain(process.getErrorStream());

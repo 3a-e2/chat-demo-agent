@@ -8,7 +8,13 @@ import {
   IconTerminalOutline16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { setAgent, setSearch, useSettings, type ThinkingLevel } from '../../services/settings.js'
+import {
+  setAgent,
+  setAiTerminalEnv,
+  setSearch,
+  useSettings,
+  type ThinkingLevel,
+} from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -63,6 +69,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const thinking = thinkingLevel !== 'off'
   const thinkingLabel = t(THINKING_LABELS[thinkingLevel])
   const agent = useSettings((state) => state.agent)
+  const aiTerminalEnv = useSettings((state) => state.aiTerminalEnv)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
@@ -246,6 +253,35 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               <span className={styles.toggleLabel}>{t('agentSwitch')}</span>
             </button>
           </Tooltip>
+          {agent ? (
+            <Tooltip content={t('aiTerminalSwitchTooltip')}>
+              <button
+                type="button"
+                className={clsx(styles.toggle, styles.envToggle)}
+                aria-label={t('aiTerminalSwitch')}
+                title={t('aiTerminalSwitchTooltip')}
+                onClick={() =>
+                  setAiTerminalEnv(
+                    aiTerminalEnv === 'ubuntu'
+                      ? 'android'
+                      : aiTerminalEnv === 'android'
+                        ? 'both'
+                        : 'ubuntu'
+                  )
+                }
+              >
+                <span className={styles.toggleLabel}>
+                  {t(
+                    aiTerminalEnv === 'ubuntu'
+                      ? 'aiTerminalUbuntuShort'
+                      : aiTerminalEnv === 'android'
+                        ? 'aiTerminalAndroidShort'
+                        : 'aiTerminalBothShort'
+                  )}
+                </span>
+              </button>
+            </Tooltip>
+          ) : null}
           <Tooltip content={t('deactivatedSearchTooltip')}>
             <button
               type="button"

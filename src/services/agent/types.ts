@@ -6,6 +6,8 @@ export type ShellRequest = {
   cwd?: string
   /** 执行端超时（毫秒），缺省 30 秒 */
   timeoutMs?: number
+  /** 执行环境：ubuntu（proot）或缺省走 Ubuntu；android 走 /system/bin/sh */
+  environment?: 'ubuntu' | 'android'
 }
 
 export type ShellResult = {
@@ -38,7 +40,10 @@ export type AgentToolCall = {
 
 /** 工具执行结果，content 会原样写回 tool_result 块 */
 export type AgentToolOutcome = {
+  /** 给界面展示的完整结果 */
   content: string
+  /** 回传给模型的精简结果；缺省与 content 相同。用于压缩超长 shell 输出省 token */
+  modelContent?: string
   isError: boolean
   durationMs: number
 }

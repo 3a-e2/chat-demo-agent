@@ -9,7 +9,10 @@ export type ChatProvider =
   /** 任意 OpenAI 兼容接口（/chat/completions） */
   | { kind: 'custom'; baseUrl: string; apiKey: string; model: string }
 
-type SettingsLike = Pick<Settings, 'apiKey' | 'customBaseUrl' | 'customApiKey' | 'customModel'>
+type SettingsLike = Pick<
+  Settings,
+  'apiKey' | 'providerMode' | 'customBaseUrl' | 'customApiKey' | 'customModel'
+>
 
 /** 去掉末尾斜杠，避免拼出 //chat/completions */
 export const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, '')
@@ -33,16 +36,19 @@ export const isLoopbackUrl = (value: string): boolean => {
 }
 
 /**
- * 选择本次请求使用哪个接口：
- * - 第三方接口的地址与 Key 都填了 → 用第三方（模型留空时取默认值）；
- * - 否则用 DeepSeek 官方接口；
- * - 都没有 → null，调用方负责引导用户去设置。
+ * 按用户显式选择的接口来源决定本次请求用哪个接口：
+ * - custom → 必须已配置第三方地址（密钥或本地回环），模型留空时取默认值，配置不全返回 null；
+ * - deepseek → 使用官方 API Key，没填返回 null；
+ * 不再根据第三方是否留空来猜，调用方负责引导用户去设置。
  */
 export const resolveProvider = (settings: SettingsLike = useSettings.getState()): ChatProvider | null => {
-  const baseUrl = normalizeBaseUrl(settings.customBaseUrl)
-  const customApiKey = settings.customApiKey?.trim() ?? ''
-  // 回环地址的本地模型服务允许不填密钥，请求时用一个占位值
-  if (baseUrl && (customApiKey || isLoopbackUrl(baseUrl))) {
+  if (settings.providerMode === 'custom') {
+    const baseUrl = normalizeBaseUrl(settings.customBaseUrl)
+    const customApiKey = settings.customApiKey?.trim() ?? ''
+    if (!baseUrl || (!customApiKey && !isLoopbackUrl(baseUrl))) {
+      return null
+    }
+    // 回环地址的本地模型服务允许不填密钥，请求时用一个占位值
     return {
       kind: 'custom',
       baseUrl,
@@ -71,6 +77,6 @@ export const supportsOfficialWebTools = (model: string) =>
 export const supportsLatestReminder = (model: string) =>
   /flash/i.test(model)
 
-/** 当前是否走第三方接口；附件、Agent、联网搜索都据此降级 */
+/** 当前是否走第三方接口；附件等没有服务端能力的场景据此降级（Agent 工具调用两条通道都支持） */
 export const isCustomProvider = (settings?: SettingsLike) =>
   resolveProvider(settings)?.kind === 'custom'

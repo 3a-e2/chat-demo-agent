@@ -5,6 +5,7 @@ import type {
   CreateMessageRequest,
   CustomToolDef,
   MessageParam,
+  MessageStreamEvent,
   MessageUsage,
   StopReason,
   ThinkingBlock,
@@ -52,6 +53,8 @@ export type AgentOptions = {
   thinkingBudget?: number | null
   /** 客户端工具，缺省用内置注册表 */
   clientTools?: CustomToolDef[]
+  /** 自定义事件流（第三方/本地 OpenAI 兼容接口用），缺省走 DeepSeek 官方接口 */
+  stream?: (body: CreateMessageRequest) => AsyncGenerator<MessageStreamEvent>
   /** 服务端工具（联网搜索等），与客户端工具共存声明 */
   serverTools?: CreateMessageRequest['tools']
   maxTurns?: number
@@ -143,6 +146,7 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
     thinkingBudget = null,
     clientTools = AGENT_TOOLS,
     serverTools = [],
+    stream,
     maxTurns = DEFAULT_MAX_TURNS,
     onEvent,
     executeTool = runTool,
@@ -192,7 +196,8 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
     let turnUsage: MessageUsage | undefined
     let turnOutput: number | undefined
 
-    for await (const event of streamMessage(apiKey, body, signal)) {
+    const events = stream ? stream(body) : streamMessage(apiKey, body, signal)
+    for await (const event of events) {
       switch (event.type) {
         case 'content_block_start': {
           const block = event.content_block
@@ -299,7 +304,7 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
       results.push({
         type: 'tool_result',
         tool_use_id: call.id,
-        content: outcome.content,
+        content: outcome.modelContent ?? outcome.content,
         ...(outcome.isError ? { is_error: true } : {}),
       })
     }

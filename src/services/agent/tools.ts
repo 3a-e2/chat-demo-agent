@@ -1,6 +1,7 @@
 import type { CustomToolDef } from '../api/types.js'
 import { bingSearch, fetchWebPage } from '../search/bing.js'
 import { executeShell } from './shell.js'
+import { useSettings } from '../settings.js'
 import type { AgentToolOutcome, AgentToolCall, ToolRunner } from './types.js'
 
 /**
@@ -19,8 +20,14 @@ export const EXECUTE_SHELL_TOOL: CustomToolDef = {
     type: 'object',
     properties: {
       command: { type: 'string', description: '要执行的完整命令，例如 ls -la 或 python3 -c "print(1)"' },
-      cwd: { type: 'string', description: '执行目录，缺省为工程根目录' },
+      cwd: { type: 'string', description: '执行目录，缺省由执行端决定' },
       timeout_ms: { type: 'number', description: '超时毫秒数，缺省 30000，上限 120000' },
+      environment: {
+        type: 'string',
+        enum: ['ubuntu', 'android'],
+        description:
+          '执行环境：ubuntu 为 proot 挂载的 Ubuntu，android 为 Android 原生 /system/bin/sh。混用模式下每次必须指定；固定模式可省略。',
+      },
     },
     required: ['command'],
   },
@@ -112,7 +119,12 @@ const MAX_COMMAND_LENGTH = 2_000
 const MAX_TIMEOUT = 120_000
 const DEFAULT_TIMEOUT = 30_000
 
-type ShellInput = { command: string; cwd?: string; timeoutMs?: number }
+type ShellInput = {
+  command: string
+  cwd?: string
+  timeoutMs?: number
+  environment?: 'ubuntu' | 'android'
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -122,12 +134,15 @@ const readShellInput = (input: unknown): ShellInput => {
   if (!isRecord(input)) {
     throw new Error('入参必须是对象')
   }
-  const { command, cwd, timeout_ms: timeout } = input
+  const { command, cwd, timeout_ms: timeout, environment } = input
   if (typeof command !== 'string' || !command.trim()) {
     throw new Error('缺少 command')
   }
   if (command.length > MAX_COMMAND_LENGTH) {
     throw new Error(`command 超过 ${MAX_COMMAND_LENGTH} 字符`)
+  }
+  if (environment !== undefined && environment !== 'ubuntu' && environment !== 'android') {
+    throw new Error('environment 只能是 ubuntu 或 android')
   }
   return {
     command: command.trim(),
@@ -136,10 +151,11 @@ const readShellInput = (input: unknown): ShellInput => {
       typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
         ? Math.min(Math.round(timeout), MAX_TIMEOUT)
         : DEFAULT_TIMEOUT,
+    environment: environment as 'ubuntu' | 'android' | undefined,
   }
 }
 
-/** 回填给模型的文本：先给元信息，再给输出，方便模型判断该看哪一段 */
+/** 界面展示用的完整结果：先给元信息，再给输出，方便用户查看 */
 const formatOutcome = (result: Awaited<ReturnType<typeof executeShell>>) =>
   [
     `exitCode: ${result.exitCode}${result.mock ? '（模拟执行，非真机结果）' : ''}`,
@@ -149,6 +165,39 @@ const formatOutcome = (result: Awaited<ReturnType<typeof executeShell>>) =>
     result.stdout || '(empty)',
     ...(result.stderr ? ['--- stderr ---', result.stderr] : []),
   ].join('\n')
+
+/** 回传给模型的 shell 结果上限：长输出截成头 + 尾，避免每轮工具往返都把大段日志算进 token */
+const MODEL_SHELL_MAX_CHARS = 3000
+const ANSI_ESCAPE = /\u001b\[[0-?]*[ -/]*[@-~]/g
+
+const compactForModel = (text: string, limit = MODEL_SHELL_MAX_CHARS) => {
+  const cleaned = text
+    .replace(ANSI_ESCAPE, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (cleaned.length <= limit) {
+    return cleaned
+  }
+  const headLength = Math.floor(limit * 0.65)
+  const tailLength = Math.floor(limit * 0.3)
+  const head = cleaned.slice(0, headLength)
+  const tail = cleaned.slice(-tailLength)
+  const omitted = cleaned.length - head.length - tail.length
+  return `${head}\n…（中间省略 ${omitted} 字符；需要细节请用 head/tail/grep 收窄输出）\n${tail}`
+}
+
+/** 模型侧只要 exitCode + cwd + 输出，durationMs 留给界面 */
+const formatOutcomeForModel = (result: Awaited<ReturnType<typeof executeShell>>) =>
+  compactForModel(
+    [
+      `exitCode: ${result.exitCode}${result.mock ? '（模拟执行，非真机结果）' : ''}`,
+      `cwd: ${result.cwd}`,
+      '--- stdout ---',
+      result.stdout || '(empty)',
+      ...(result.stderr ? ['--- stderr ---', result.stderr] : []),
+    ].join('\n')
+  )
 
 const runExecuteShell = async (
   call: AgentToolCall,
@@ -169,9 +218,13 @@ const runExecuteShell = async (
     return { content: '工具调用已中止', isError: true, durationMs: 0 }
   }
   try {
-    const result = await executeShell(input, { signal })
+    const mode = useSettings.getState().aiTerminalEnv
+    // 混用模式：听模型这次自己挑的；固定模式：强制用设置里的环境，避免它乱选
+    const environment = mode === 'both' ? (input.environment ?? 'ubuntu') : mode
+    const result = await executeShell({ ...input, environment }, { signal })
     return {
       content: formatOutcome(result),
+      modelContent: formatOutcomeForModel(result),
       // 非零退出码交给模型自行决策，不当成调用失败
       isError: false,
       durationMs: result.durationMs,

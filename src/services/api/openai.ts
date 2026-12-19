@@ -16,10 +16,16 @@ import type {
 
 type OpenAITextPart = { type: 'text'; text: string }
 type OpenAIImagePart = { type: 'image_url'; image_url: { url: string } }
+type OpenAIToolCall = {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
 type OpenAIMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string | (OpenAITextPart | OpenAIImagePart)[] }
-  | { role: 'assistant'; content: string }
+  | { role: 'assistant'; content: string | null; tool_calls?: OpenAIToolCall[] }
+  | { role: 'tool'; tool_call_id: string; content: string }
 
 const blobToDataUrl = (blob: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -61,8 +67,26 @@ const toOpenAIMessages = async (
       const text = message.content
         .flatMap((block) => (block.type === 'text' ? [block.text] : []))
         .join('')
-      if (text.trim()) {
-        result.push({ role: 'assistant', content: text })
+      const toolCalls: OpenAIToolCall[] = message.content.flatMap((block) =>
+        block.type === 'tool_use'
+          ? [
+              {
+                id: block.id,
+                type: 'function' as const,
+                function: {
+                  name: block.name,
+                  arguments: JSON.stringify(block.input ?? {}),
+                },
+              },
+            ]
+          : []
+      )
+      if (text.trim() || toolCalls.length > 0) {
+        result.push({
+          role: 'assistant',
+          content: text || (toolCalls.length > 0 ? null : ''),
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        })
       }
       continue
     }
@@ -72,7 +96,9 @@ const toOpenAIMessages = async (
     }
     const parts: (OpenAITextPart | OpenAIImagePart)[] = []
     for (const block of message.content) {
-      if (block.type === 'text') {
+      if (block.type === 'tool_result') {
+        result.push({ role: 'tool', tool_call_id: block.tool_use_id, content: block.content })
+      } else if (block.type === 'text') {
         parts.push({ type: 'text', text: block.text })
       } else if (block.type === 'image' && block.source.type === 'file') {
         const part = await imageToPart(block.source.file_id, signal)
@@ -89,6 +115,22 @@ const toOpenAIMessages = async (
   }
   return result
 }
+
+const toOpenAITools = (tools: CreateMessageRequest['tools']) =>
+  tools.flatMap((tool) =>
+    'input_schema' in tool
+      ? [
+          {
+            type: 'function' as const,
+            function: {
+              name: tool.name,
+              description: tool.description,
+              parameters: tool.input_schema,
+            },
+          },
+        ]
+      : []
+  )
 
 const toStopReason = (reason: unknown): StopReason => {
   if (reason === 'length') {
@@ -153,6 +195,7 @@ export async function* streamCustomMessage(
   signal: AbortSignal
 ): AsyncGenerator<MessageStreamEvent> {
   const messages = await toOpenAIMessages(body.system, body.messages, signal)
+  const tools = toOpenAITools(body.tools)
 
   // 流式默认不返回 usage，必须显式要，否则界面上 token 统计永远是 0。
   // 少部分中转不认这个字段会直接 400，那就退一步不要用量，别为了统计把回答弄挂。
@@ -168,6 +211,7 @@ export async function* streamCustomMessage(
         model: endpoint.model,
         messages,
         stream: true,
+        ...(tools.length > 0 ? { tools } : {}),
         ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
       }),
       signal,
@@ -215,6 +259,31 @@ export async function* streamCustomMessage(
   let finishReason: unknown
   let usage: MessageUsage | undefined
   let rawUsage: unknown
+  const toolCalls = new Map<number, { id: string; name: string; args: string }>()
+
+  type RawToolCallDelta = {
+    index?: number
+    id?: string
+    function?: { name?: string; arguments?: unknown }
+  }
+  const mergeToolCall = (raw: RawToolCallDelta, fallbackIndex: number) => {
+    const index = typeof raw.index === 'number' ? raw.index : fallbackIndex
+    const entry = toolCalls.get(index) ?? { id: '', name: '', args: '' }
+    if (raw.id) {
+      entry.id = raw.id
+    }
+    const name = raw.function?.name
+    if (name) {
+      entry.name = !entry.name || entry.name.endsWith(name) ? entry.name || name : entry.name + name
+    }
+    const args = raw.function?.arguments
+    if (typeof args === 'string') {
+      entry.args += args
+    } else if (args && typeof args === 'object') {
+      entry.args += JSON.stringify(args)
+    }
+    toolCalls.set(index, entry)
+  }
 
   for await (const { data } of readServerSentEvents(response.body, signal)) {
     if (data === '[DONE]') {
@@ -224,7 +293,12 @@ export async function* streamCustomMessage(
       error?: { message?: unknown }
       usage?: unknown
       choices?: {
-        delta?: { content?: string | null; reasoning_content?: string | null }
+        delta?: {
+          content?: string | null
+          reasoning_content?: string | null
+          tool_calls?: RawToolCallDelta[]
+        }
+        message?: { tool_calls?: RawToolCallDelta[] }
         finish_reason?: unknown
       }[]
     }
@@ -245,6 +319,10 @@ export async function* streamCustomMessage(
     const choice = payload.choices?.[0]
     if (!choice) {
       continue
+    }
+    const rawToolCalls = choice.delta?.tool_calls ?? choice.message?.tool_calls
+    if (rawToolCalls) {
+      rawToolCalls.forEach((raw, index) => mergeToolCall(raw, index))
     }
     const reasoning = choice.delta?.reasoning_content
     if (reasoning) {
@@ -283,7 +361,7 @@ export async function* streamCustomMessage(
     }
   }
 
-  if (!finishReason && !thinkingOpen && !textOpen) {
+  if (!finishReason && !thinkingOpen && !textOpen && toolCalls.size === 0) {
     throw new ApiError('interrupted', '')
   }
   if (thinkingOpen) {
@@ -292,10 +370,36 @@ export async function* streamCustomMessage(
   if (textOpen) {
     yield { type: 'content_block_stop', index: TEXT_INDEX }
   }
+  const orderedCalls = [...toolCalls.entries()].sort(([a], [b]) => a - b)
+  for (let i = 0; i < orderedCalls.length; i++) {
+    const [callIndex, call] = orderedCalls[i]
+    const blockIndex = 2 + i
+    yield {
+      type: 'content_block_start',
+      index: blockIndex,
+      content_block: {
+        type: 'tool_use',
+        id: call.id || `call_${id}_${callIndex}`,
+        name: call.name,
+        input: {},
+      },
+    }
+    if (call.args) {
+      yield {
+        type: 'content_block_delta',
+        index: blockIndex,
+        delta: { type: 'input_json_delta', partial_json: call.args },
+      }
+    }
+    yield { type: 'content_block_stop', index: blockIndex }
+  }
   usage = toUsage(rawUsage)
   yield {
     type: 'message_delta',
-    delta: { stop_reason: toStopReason(finishReason), stop_sequence: null },
+    delta: {
+      stop_reason: toolCalls.size > 0 ? 'tool_use' : toStopReason(finishReason),
+      stop_sequence: null,
+    },
     usage,
   }
   yield { type: 'message_stop' }

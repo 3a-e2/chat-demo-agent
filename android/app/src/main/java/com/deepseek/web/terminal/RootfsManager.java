@@ -195,7 +195,10 @@ final class RootfsManager {
      * 解到 usr/ 时被杀掉就会出现「看起来装好了，一启动 proot 就 execve /usr/bin/env 失败」。
      */
     static boolean isInstalled(Context ctx) {
-        File rootfs = rootfsDir(ctx);
+        return looksInstalled(rootfsDir(ctx));
+    }
+
+    private static boolean looksInstalled(File rootfs) {
         return present(new File(rootfs, MARKER))
                 && present(new File(rootfs, "usr/bin/apt"))
                 && present(new File(rootfs, "bin/sh"))
@@ -358,6 +361,49 @@ final class RootfsManager {
         cache.delete();
         cb.onPercent(100);
         cb.onStatus("完成");
+    }
+
+    /** 用备份 tar.gz 恢复 Ubuntu rootfs：先解到临时目录校验，再整体替换旧的 */
+    static void restore(Context ctx, File archive, Progress cb) throws Exception {
+        File rootfs = rootfsDir(ctx);
+        File tmp = new File(ctx.getFilesDir(), "ubuntu-restore");
+        deleteRecursive(tmp);
+        if (tmp.exists()) {
+            forceWritable(tmp);
+            deleteRecursive(tmp);
+        }
+        if (cb != null) cb.onStatus("正在解包备份…");
+        if (cb != null) cb.onPercent(0);
+        try {
+            final int[] last = {-1};
+            TarGz.extract(archive, tmp, name -> {
+                if (cb == null) return;
+                int p = Math.min(95, 5 + Math.abs(name.hashCode() % 91));
+                if (p != last[0]) {
+                    last[0] = p;
+                    cb.onPercent(p);
+                }
+            });
+            if (!looksInstalled(tmp)) {
+                throw new IOException("备份内容不是完整的 Ubuntu 终端环境（缺少 .installed 或关键文件）");
+            }
+            if (cb != null) cb.onStatus("正在替换旧环境…");
+            deleteRecursive(rootfs);
+            if (rootfs.exists()) {
+                forceWritable(rootfs);
+                deleteRecursive(rootfs);
+            }
+            if (!tmp.renameTo(rootfs)) {
+                throw new IOException("替换 rootfs 目录失败");
+            }
+        } catch (Exception e) {
+            deleteRecursive(tmp);
+            throw e;
+        }
+        if (cb != null) {
+            cb.onPercent(100);
+            cb.onStatus("恢复完成");
+        }
     }
 
     private static boolean isGzipComplete(File f) {
