@@ -1,40 +1,55 @@
-# 项目上下文（压缩版 · 2026-11-19）
+# Android 工程说明（v2.3.1）
 
 ## 定位
-Android 应用：把真 Linux 终端塞进 Capacitor 壳里。包名 `com.deepseek.web`，versionName 1.0，minSdk/compileSdk 取根 gradle.ext。
-工程根：`/root/111/chat-demo/android`
+Android 应用 `com.deepseek.web`：Capacitor 壳承载 chat-demo 网页界面，并内置 Ubuntu（proot）终端、Android 原生终端，向网页层提供终端 / Shell / Root / 导出插件。
+
+- 版本：versionName `2.3.1`（versionCode `17`），minSdk `24`，compileSdk / targetSdk `36`（见 `android/variables.gradle`）
+- 工程根：`android/`
 
 ## 技术栈
-- 壳：Capacitor（`:capacitor-android`、`:capacitor-cordova-android-plugins`），appcompat / coordinatorlayout / core-splashscreen。
-- 终端：源码引入 Termux 的 `terminal-emulator` + `:terminal-view`（不引 termux-shared，无 bootstrap）。
-- 跑 Linux：proot，原生库 `libproot.so` + `libproot_loader.so`（在 `nativeLibraryDir`）。
-- rootfs：Alpine `3.20.10` minirootfs，`https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/<arch>/alpine-minirootfs-3.20.10-<arch>.tar.gz`，arch 取 `Build.SUPPORTED_ABIS[0]`（arm64-v8a 默认）。装在应用私有 files 目录，卸载即清。apk 源指向 v3.20 main+community。
+- 壳：Capacitor（`BridgeActivity`）、appcompat、core-splashscreen。
+- 终端渲染：源码引入 Termux 的 `terminal-emulator` + `terminal-view`（不引 termux-shared）。
+- Linux 层：proot，原生库在 `nativeLibraryDir`。另有 LD_PRELOAD 垫片：`libnostatx.so`（让 statx 返回 ENOSYS，逼 glibc 退回 proot 能翻译的 newfstatat）和 `libgrfix.so`（getgrgid 垫片，消掉未知 gid 报错），按 ABI 放在 `assets/nostatx`、`assets/preload`。
+- rootfs：Ubuntu base `24.04.5`，整包内置在 APK 的 `assets/ubuntu-rootfs.bin`，首次使用时释放并解包到应用私有目录 `filesDir/ubuntu`，全程不联网下载；带 glibc 与 apt。后缀用 `.bin` 是为了避免 aapt 自动解压 `.gz`。
+- 不支持 root 的设备也能用（proot 假 root）；检测到 `su` 时可开启 RootBridge 以真实 root 执行。
+
+## 插件（MainActivity 注册）
+
+| 插件 | 文件 | 能力 |
+| --- | --- | --- |
+| `TermuxTerminal` | `terminal/TermuxTerminalPlugin.java` | `open({ mode })` 打开终端页（`ubuntu` / `android`）；`backup` 把 Ubuntu 环境打包为 tar.gz 保存到 Download；`restore` 从备份恢复 |
+| `ShellExecutor` | `terminal/ShellExecutorPlugin.java` | 供 Agent 执行一次性命令：`execute({ command, cwd?, timeout_ms?, environment? })` → `{ exitCode, stdout, stderr, durationMs, cwd }`。`environment` 取 `ubuntu`（缺省，proot）或 `android`（`/system/bin/sh`）；超时缺省 30s、上限 120s；破坏性命令（`rm -rf /`、`mkfs`、`dd if=` 等）正则拦截；输出上限 48KB |
+| `RootBridge` | `terminal/RootBridgePlugin.java` | 查询 / 开关 root 桥：`status`、`setEnabled` |
+| `ChatExport` | `ChatExportPlugin.java` | `saveToDownloads({ filename, content })` 把聊天 Markdown 写入公共 Download（Android 10+ 走 MediaStore，以下走 File） |
 
 ## 文件职责
-- `MainActivity.java`（60 行）：Capacitor 入口，无业务。
-- `terminal/TerminalActivity.java`（~620 行）：Idle 终端页。全屏 FrameLayout：statusView（安装页/报错页，可点）→ TerminalView（PTY 渲染）→ progressBar（横向 4dp）→ exitButton（右上「退出」胶囊）。含崩溃日志落盘 `terminal-crash.txt`、字号捏合缩放、软键盘处理。
-- `terminal/RootfsManager.java`（205 行）：下载（HttpURLConnection + Range 续传 + 11 次重试）→ TarGz 解包 → 写 `/etc/resolv.conf`、`/etc/apk/repositories` 等基础配置。回调 `Progress{ onStatus(String), onPercent(int) }`。
-- `terminal/TarGz.java`（194 行）：纯 Java 解 tar.gz。
-- `terminal/TermuxTerminalPlugin.java`（21 行）：Capacitor 插件，负责 startActivity 进终端。
 
-## 已完成（截至第四版）
-1. 真 PTY 启动 + rootfs 自动下载安装。
-2. 退出：右上「退出」按钮（focusable=false 防抢键盘）+ `onBackPressed()` → `finish()`，二者等价。
-3. 进度：下载/解包统一走 progressBar，文本同步显示「状态 + 百分比」；成功/失败/重试自动收起。
-4. 层级修复：overlay 必须 `bringChildToFront`（顺序 statusView → progressBar → exitButton），否则被全屏 TerminalView 盖死；会话启动后终端回最底层。
+| 文件 | 职责 |
+| --- | --- |
+| `MainActivity.java` | Capacitor 入口：注册插件、申请权限、轮询 root 状态等 |
+| `terminal/TerminalActivity.java` | 终端页：TerminalView 渲染、状态页 / 进度条、剪贴板、捏合缩放、软键盘处理，按 mode 连接 Ubuntu 或 Android 终端 |
+| `terminal/TermSessionService.java` | 前台服务：持有多个终端会话（各自独立的 PTY + proot 进程），页面关闭后会话仍存活，可重新 attach |
+| `terminal/RootfsInstallService.java` | 前台服务：首次释放 / 解包 rootfs，通过广播上报进度，切后台不被杀 |
+| `terminal/RootfsManager.java` | 从 `assets/ubuntu-rootfs.bin` 释放并解包 Ubuntu rootfs，写入最小配置，准备 proot 参数与 LD_PRELOAD 列表 |
+| `terminal/TarGz.java` | 纯 Java 的 tar.gz 解包 / 打包（rootfs 与终端备份共用） |
+| `terminal/RootBridge.java` | `su -c` 拉起常驻 root shell，按序号标记切分输出并串行执行命令 |
+| `terminal/TermuxTerminalPlugin.java`、`RootfsInstallService.java` 之外的两个 Plugin | 见上表 |
 
-## 踩过的坑（别重犯）
-- TerminalRenderer 只在 `setTextSize()/setTypeface()` 里创建，不调用则 `onSizeChanged → updateSize()` 空指针。
-- Android 15 强制 edge-to-edge 会顶掉 `adjustResize`，需 `WindowCompat.setDecorFitsSystemWindows(true)`。
-- 刚拿焦点时 `showSoftInput` 常失效，要 `post` 一次。
-- 捏合缩放：TerminalView 每次重置 scale，必须自己累加（`scaleAccum`）。
+## 注意事项（踩过的坑）
+
+- `TerminalRenderer` 只在 `setTextSize()` / `setTypeface()` 里创建，不调用会在 `onSizeChanged → updateSize()` 空指针。
+- Android 15 强制 edge-to-edge 会顶掉 `adjustResize`，需要 `WindowCompat.setDecorFitsSystemWindows(true)`。
+- 刚拿到焦点时 `showSoftInput` 常失效，要 `post` 一次。
+- 捏合缩放：`TerminalView` 每次会重置 scale，必须自己累加（`scaleAccum`）。
 - 布局初测行列会偏（4x4），需 `postDelayed(updateSize, 120)`。
-- 服务器不认 Range（返回 200）时只能删档重下。
+- 预加载里混入加载不了的库会让整个 shell 起不来，只把设备 ABI 下存在且可加载的库写进 `LD_PRELOAD`。
 
 ## 构建
-`cd /root/111/chat-demo/android && ./gradlew :app:assembleDebug --offline`
-产物：`app/build/outputs/apk/debug/app-debug.apk`（约 9.9MB）
 
-## 协作约定
-- 省 token：不整篇读文件，用 grep 精准定位；不必反复全量校验 dex，只在关键改动后查。
-- 回复简短，只报结果。
+先构建网页产物（`pnpm build` 输出 `dist/`，`capacitor.config.ts` 的 `webDir` 即 `dist`），再同步并打包：
+
+```sh
+cd android && ./gradlew :app:assembleDebug --offline
+```
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`。发布版需自行配置签名，签名文件与 keystore 不入库。
