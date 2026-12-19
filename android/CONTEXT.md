@@ -33,7 +33,7 @@ Android 应用 `com.deepseek.web`：Capacitor 壳承载 chat-demo 网页界面�
 | `terminal/RootfsManager.java` | 从 `assets/ubuntu-rootfs.bin` 释放并解包 Ubuntu rootfs，写入最小配置，准备 proot 参数与 LD_PRELOAD 列表 |
 | `terminal/TarGz.java` | 纯 Java 的 tar.gz 解包 / 打包（rootfs 与终端备份共用） |
 | `terminal/RootBridge.java` | `su -c` 拉起常驻 root shell，按序号标记切分输出并串行执行命令 |
-| `terminal/TermuxTerminalPlugin.java`、`RootfsInstallService.java` 之外的两个 Plugin | 见上表 |
+| `terminal/TermuxTerminalPlugin.java` | 终端页入口与备份 / 恢复的 Capacitor 桥 |
 
 ## 注意事项（踩过的坑）
 
