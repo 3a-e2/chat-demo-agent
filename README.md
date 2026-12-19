@@ -9,27 +9,6 @@ A DeepSeek chat client. The web UI is a static app that connects directly to the
 
 On first launch, fill in your API key in Settings: either the official DeepSeek API or a third-party OpenAI-compatible endpoint.
 
-## Getting started
-
-Install Node.js 22.12+ and pnpm, then run:
-
-```sh
-git clone https://github.com/3a-e2/chat-demo-agent.git
-cd chat-demo-agent
-pnpm install
-pnpm dev
-```
-
-Open http://localhost:8090.
-
-To build the static site:
-
-```sh
-pnpm build
-```
-
-The output is written to `dist/`. Deploy it to a static web server or open `dist/index.html` directly. Opening the file directly requires browser support for storage on `file://` pages and an API service that permits their cross-origin requests.
-
 ## Features
 
 - Multiple conversations with automatic titles, renaming, and deletion; edit prompts, regenerate replies, and switch between message branches.
@@ -50,6 +29,27 @@ The Android build (`com.deepseek.web`, current version 2.3.1) wraps the web UI i
 - The Ubuntu rootfs is bundled in the APK and unpacked into app-private storage on first use; `apt` is available.
 - The Android native terminal runs `/system/bin/sh` directly with its working directory in app-private storage.
 - To build locally: `cd android && ./gradlew :app:assembleDebug --offline`. See [android/CONTEXT.md](android/CONTEXT.md) for architecture notes and caveats.
+
+## Getting started
+
+Install Node.js 22.12+ and pnpm, then run:
+
+```sh
+git clone https://github.com/3a-e2/chat-demo-agent.git
+cd chat-demo-agent
+pnpm install
+pnpm dev
+```
+
+Open http://localhost:8090.
+
+To build the static site:
+
+```sh
+pnpm build
+```
+
+The output is written to `dist/`. Deploy it to a static web server or open `dist/index.html` directly. Opening the file directly requires browser support for storage on `file://` pages and an API service that permits their cross-origin requests.
 
 ## Data and storage
 
