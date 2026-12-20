@@ -1,6 +1,6 @@
 # Agent 工具层（tool_calls 流式循环）
 
-纯前端 TS，不依赖 UI 与存储；已接入聊天界面，作为 Agent 模式运行（`src/components/agent/`）。DeepSeek 官方接口与第三方 / 本地 OpenAI 兼容接口均可使用。
+纯前端 TS，不依赖 UI 与存储；已接入聊天界面，作为 Agent 模式运行（`src/components/agent/`）。DeepSeek 官方接口与第三方 / 本地 OpenAI 兼容接口均可使用；第三方接口也能调用客户端 `bing_search` / `fetch_url` 工具（2.3.2）。
 
 ## 文件
 

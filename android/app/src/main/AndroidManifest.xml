@@ -23,6 +23,17 @@
             </intent-filter>
         </activity>
 
+        <!-- 应用级保活通知：打开 App 就常驻，和终端会话 / 安装服务的通知分渠道展示 -->
+        <service
+            android:name=".AppKeepAliveService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="app_keep_alive" />
+        </service>
+
         <!-- 终端会话宿主：PTY 挂在这里，页面只是显示器。stopWithTask=false 让用户从
              最近任务里划掉之后 shell 依然活着；specialUse 是 Android 14 对这类
              长时会话服务的合规声明。 -->

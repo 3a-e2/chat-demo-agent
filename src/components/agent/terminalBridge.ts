@@ -1,12 +1,34 @@
+export type TerminalProgress = {
+  operation: 'backup' | 'restore'
+  percent: number
+  message?: string
+}
+
+type TerminalListener = { remove?: () => Promise<void> | void }
+
 type TerminalPlugin = {
   open?: (options?: { mode?: string }) => Promise<void>
   backup?: () => Promise<{ path?: string }>
   restore?: () => Promise<{ canceled?: boolean; restored?: boolean }>
+  addListener?: (
+    event: string,
+    listener: (progress: TerminalProgress) => void
+  ) => Promise<TerminalListener> | TerminalListener
 }
 
 const plugin = (): TerminalPlugin | undefined =>
   (globalThis as { Capacitor?: { Plugins?: Record<string, TerminalPlugin> } }).Capacitor?.Plugins
     ?.TermuxTerminal
+
+/** 订阅原生打包 / 恢复进度，返回取消订阅函数 */
+export const onNativeTerminalProgress = (listener: (progress: TerminalProgress) => void) => {
+  const handle = plugin()?.addListener?.('progress', listener)
+  return () => {
+    void Promise.resolve(handle)
+      .then((value) => value?.remove?.())
+      .catch(() => {})
+  }
+}
 
 /** 终端是原生页面，只有装进 APK 里跑的时候才存在；浏览器里恒为 false。 */
 export const hasNativeTerminal = () => typeof plugin()?.open === 'function'

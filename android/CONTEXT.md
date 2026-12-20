@@ -1,9 +1,9 @@
-# Android 工程说明（v2.3.1）
+# Android 工程说明（v2.3.2）
 
 ## 定位
 Android 应用 `com.deepseek.web`：Capacitor 壳承载 chat-demo 网页界面，并内置 Ubuntu（proot）终端、Android 原生终端，向网页层提供终端 / Shell / Root / 导出插件。
 
-- 版本：versionName `2.3.1`（versionCode `17`），minSdk `24`，compileSdk / targetSdk `36`（见 `android/variables.gradle`）
+- 版本：versionName `2.3.2`（versionCode `18`），minSdk `24`，compileSdk / targetSdk `36`（见 `android/variables.gradle`）
 - 工程根：`android/`
 
 ## 技术栈
@@ -26,7 +26,8 @@ Android 应用 `com.deepseek.web`：Capacitor 壳承载 chat-demo 网页界面�
 
 | 文件 | 职责 |
 | --- | --- |
-| `MainActivity.java` | Capacitor 入口：注册插件、申请权限、轮询 root 状态等 |
+| `MainActivity.java` | Capacitor 入口：注册插件、申请权限、轮询 root 状态、启动应用级保活服务等 |
+| `AppKeepAliveService.java` | 应用级保活前台服务：打开 App 即常驻低优先级通知，不依赖终端会话 |
 | `terminal/TerminalActivity.java` | 终端页：TerminalView 渲染、状态页 / 进度条、剪贴板、捏合缩放、软键盘处理，按 mode 连接 Ubuntu 或 Android 终端 |
 | `terminal/TermSessionService.java` | 前台服务：持有多个终端会话（各自独立的 PTY + proot 进程），页面关闭后会话仍存活，可重新 attach |
 | `terminal/RootfsInstallService.java` | 前台服务：首次释放 / 解包 rootfs，通过广播上报进度，切后台不被杀 |

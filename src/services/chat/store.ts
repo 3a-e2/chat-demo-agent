@@ -788,6 +788,54 @@ export const editMessage = (sessionId: string, messageId: string, content: strin
   return true
 }
 
+/** 编辑历史回答：替换最终正文块，保留思考/搜索/工具过程，后续请求沿用修改后的内容。 */
+export const editAssistantMessage = (
+  sessionId: string,
+  messageId: string,
+  content: string
+): boolean => {
+  if (get().importingHistory || deletingSessions.has(sessionId)) {
+    return false
+  }
+  const session = getSession(sessionId)
+  if (!session || getStreamController(sessionId)) {
+    return false
+  }
+  const path = getVisibleMessages(session)
+  const message = path.find((item) => item.id === messageId)
+  const text = content.trim()
+  if (message?.role !== 'assistant' || !text) {
+    return false
+  }
+  // 只替换最后一个非文本块之后的最终正文；过程里的前置说明、引用来源都保留
+  let lastNonText = -1
+  message.blocks.forEach((block, index) => {
+    if (block.type !== 'text') {
+      lastNonText = index
+    }
+  })
+  const head = lastNonText >= 0 ? message.blocks.slice(0, lastNonText + 1) : []
+  const blocks = [...head, { type: 'text' as const, text }]
+  // 修改回答同样新增兄弟版本，原回答和它后面的对话保留，用左右箭头切换
+  const index = path.findIndex((item) => item.id === messageId)
+  const edited: AssistantMessage = {
+    ...message,
+    id: createId(),
+    createdAt: Date.now(),
+    status: 'done',
+    blocks,
+    error: undefined,
+    stopReason: undefined,
+    stopDetails: undefined,
+  }
+  updateSession(sessionId, (s) => ({
+    ...appendBranch(s, path[index - 1]?.id ?? null, [edited]),
+    updatedAt: Date.now(),
+  }))
+  persist(sessionId)
+  return true
+}
+
 export const selectMessageVersion = (sessionId: string, messageId: string) => {
   if (get().importingHistory || deletingSessions.has(sessionId)) {
     return
@@ -1150,12 +1198,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           updateReply(sessionId, reply)
           persist(sessionId)
         }
-        // 官方服务端联网工具只支持 Flash；Pro 等模型改用客户端 Bing 搜索
+        // 只有官方 Flash 走服务端联网；Pro 和第三方接口统一用客户端 Bing 搜索
         const officialWebTools = provider.kind === 'deepseek' && supportsOfficialWebTools(model)
-        const clientSearch = provider.kind === 'deepseek' && (initial.search ?? false) && !officialWebTools
+        const clientSearch = (initial.search ?? false) && !officialWebTools
         // 官方接口和第三方/本地 OpenAI 兼容接口都支持客户端工具调用（Agent shell 等）
         if (settings.agent || clientSearch) {
-          if (clientSearch) {
+          if (clientSearch && provider.kind === 'deepseek') {
             showToast({ key: 'proSearchNotice' })
           }
           const clientTools = [

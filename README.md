@@ -17,13 +17,15 @@ On first launch, fill in your API key in Settings: either the official DeepSeek 
 - Markdown, syntax highlighting, KaTeX math, and Mermaid diagrams.
 - Simplified Chinese and English, light and dark themes, mobile layouts, location settings, and chat history import and export.
 - Interface source switching: official DeepSeek API or a third-party OpenAI-compatible endpoint, including local models on loopback addresses (which do not require a key).
+- Edit earlier replies: modify an existing assistant answer in the conversation; later requests use the edited content.
+- App keep-alive: a low-priority foreground notification stays resident while the app is open, independent of the terminal.
 - Prompt injection: text saved in Settings is appended to the system prompt of every request for all conversations and Agent runs.
 - Agent mode: the model can run shell commands, with both the official DeepSeek API and third-party / local endpoints, and dangerous commands are blocked.
 - Terminal management: an Ubuntu (proot) terminal and an Android native shell. AI command execution can target Ubuntu, Android, or a mix of both; the Ubuntu environment can be packed to a `tar.gz` in the Download folder and restored from a backup.
 
 ## Android app
 
-The Android build (`com.deepseek.web`, current version 2.3.1) wraps the web UI in a Capacitor shell and adds a terminal:
+The Android build (`com.deepseek.web`, current version 2.3.2) wraps the web UI in a Capacitor shell and adds a terminal:
 
 - Terminal rendering uses Termux `terminal-emulator` / `terminal-view`.
 - The Ubuntu rootfs is bundled in the APK and unpacked into app-private storage on first use; `apt` is available.

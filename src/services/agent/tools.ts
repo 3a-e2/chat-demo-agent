@@ -35,7 +35,7 @@ export const EXECUTE_SHELL_TOOL: CustomToolDef = {
 
 export const AGENT_TOOLS: CustomToolDef[] = [EXECUTE_SHELL_TOOL]
 
-/** 非官方联网：Pro 不支持服务端联网工具，改由客户端调用 Bing 搜索 */
+/** 非官方联网：Pro 和第三方接口不走服务端联网工具，改由客户端调用 Bing 搜索 */
 export const BING_SEARCH_TOOL: CustomToolDef = {
   name: 'bing_search',
   description:

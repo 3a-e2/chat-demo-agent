@@ -44,8 +44,10 @@ import { useTranslate, type TranslationKey, type TranslationMessage } from '../.
 import {
   backupNativeTerminal,
   hasNativeTerminal,
+  onNativeTerminalProgress,
   openNativeTerminal,
   restoreNativeTerminal,
+  type TerminalProgress,
 } from '../agent/terminalBridge.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
@@ -177,6 +179,20 @@ const AiSection = () => {
 const TerminalSection = () => {
   const t = useTranslate()
   const [busy, setBusy] = useState<'backup' | 'restore' | null>(null)
+  const [progress, setProgress] = useState<TerminalProgress | null>(null)
+  const active = useRef<'backup' | 'restore' | null>(null)
+  useEffect(
+    () =>
+      onNativeTerminalProgress((next) => {
+        if (next && next.operation === active.current) {
+          const percent = Number.isFinite(next.percent)
+            ? Math.max(0, Math.min(100, next.percent))
+            : 0
+          setProgress({ ...next, percent })
+        }
+      }),
+    []
+  )
   const open = async (mode: TerminalEnv) => {
     if (!hasNativeTerminal()) {
       showToast(t('agentTerminalWebOnly'))
@@ -191,7 +207,9 @@ const TerminalSection = () => {
       showToast(t('agentTerminalWebOnly'))
       return
     }
+    active.current = 'backup'
     setBusy('backup')
+    setProgress({ operation: 'backup', percent: 0, message: t('terminalBackupBusy') })
     try {
       const path = await backupNativeTerminal()
       showToast(
@@ -206,6 +224,8 @@ const TerminalSection = () => {
         })
       )
     } finally {
+      active.current = null
+      setProgress(null)
       setBusy(null)
     }
   }
@@ -214,6 +234,7 @@ const TerminalSection = () => {
       showToast(t('agentTerminalWebOnly'))
       return
     }
+    active.current = 'restore'
     setBusy('restore')
     try {
       const result = await restoreNativeTerminal()
@@ -227,6 +248,8 @@ const TerminalSection = () => {
         })
       )
     } finally {
+      active.current = null
+      setProgress(null)
       setBusy(null)
     }
   }
@@ -282,6 +305,29 @@ const TerminalSection = () => {
           </Button>
         }
       />
+      {progress ? (
+        <Modal
+          title={t(
+            progress.operation === 'backup' ? 'terminalBackupTitle' : 'terminalRestoreTitle'
+          )}
+          className={styles.importConfirm}
+          onClose={() => {}}
+        >
+          <div className={styles.importProgress}>
+            <div className={styles.importProgressText}>
+              {progress.message ??
+                t(progress.operation === 'backup' ? 'terminalBackupBusy' : 'terminalRestoreBusy')}{' '}
+              {Math.round(progress.percent)}%
+            </div>
+            <div className={styles.importProgressTrack}>
+              <div
+                className={styles.importProgressBar}
+                style={{ width: `${progress.percent}%` }}
+              />
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </>
   )
 }

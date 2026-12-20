@@ -1,7 +1,7 @@
 import { useTranslate } from '../../i18n/index.js'
 import { useRef } from 'react'
 import type { MessageVersions } from '../../services/chat/branches.js'
-import { IconChevronRightOutline14 } from '../base/icons.js'
+import { IconBranchOutline16, IconChevronRightOutline14 } from '../base/icons.js'
 import { IconButton } from '../base/IconButton.js'
 import styles from './BranchSwitcher.module.css'
 
@@ -42,6 +42,9 @@ export const BranchSwitcher = ({
         disabled={disabled || index <= 0}
         onClick={() => select(ids[index - 1])}
       />
+      <span className={styles.branchIcon} aria-hidden="true">
+        <IconBranchOutline16 />
+      </span>
       <span className={styles.count}>
         {index + 1} / {ids.length}
       </span>

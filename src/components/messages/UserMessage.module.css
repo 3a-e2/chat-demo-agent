@@ -58,10 +58,12 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  opacity: 0;
+  /* 所有历史提问都常显操作按钮，移动端没有 hover 也能编辑任意一条 */
+  opacity: 0.72;
   transition: opacity var(--ds-transition-duration) var(--ds-ease-in-out);
 
-  &:focus-within {
+  &:focus-within,
+  .container:hover & {
     opacity: 1;
   }
 }

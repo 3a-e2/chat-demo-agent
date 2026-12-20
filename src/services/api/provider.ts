@@ -65,7 +65,7 @@ export const hasProvider = (settings?: SettingsLike) => resolveProvider(settings
 
 /**
  * 官方服务端联网工具（deepseek_web_search / deepseek_read_url）目前仅 Flash 系列模型支持；
- * Pro 等非 Flash 模型只能改用客户端 Bing 搜索。
+ * Pro 等非 Flash 模型和第三方接口改用客户端 Bing 搜索。
  */
 export const supportsOfficialWebTools = (model: string) =>
   /flash/i.test(model)

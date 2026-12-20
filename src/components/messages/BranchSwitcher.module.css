@@ -9,6 +9,13 @@
   transform: rotate(180deg);
 }
 
+.branchIcon {
+  display: flex;
+  align-items: center;
+  margin-right: 2px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .count {
   color: var(--dsw-alias-label-tertiary);
   font-size: 15px;

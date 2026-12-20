@@ -96,8 +96,43 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  opacity: 0;
+  /* 所有历史回答都常显操作按钮，移动端也能编辑任意一条 */
+  opacity: 0.72;
   transition: opacity var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.editor {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  border: 1px solid var(--dsw-alias-brand-primary);
+  border-radius: 16px;
+  background-color: var(--dsw-alias-bg-base);
+  overflow: hidden;
+}
+
+.textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 72px;
+  max-height: 360px;
+  padding: 12px 14px 4px;
+  border: none;
+  outline: none;
+  resize: none;
+  font: inherit;
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+}
+
+.editorActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 6px 10px 10px;
 }
 
 .alwaysShow {

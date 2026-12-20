@@ -55,6 +55,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(RootBridgePlugin.class);
         registerPlugin(ChatExportPlugin.class);
         super.onCreate(savedInstanceState);
+        AppKeepAliveService.start(this);
         requestMissingPermissions();
         watchNetwork();
         maybeAskRoot();
