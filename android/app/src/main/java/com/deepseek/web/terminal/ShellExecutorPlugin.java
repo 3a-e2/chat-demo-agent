@@ -12,6 +12,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -27,6 +28,8 @@ import java.util.regex.Pattern;
 public class ShellExecutorPlugin extends Plugin {
 
     private static final int MAX_OUTPUT = 48 * 1024;
+    private static final int HEAD_OUTPUT = 32 * 1024;
+    private static final int TAIL_OUTPUT = MAX_OUTPUT - HEAD_OUTPUT;
     private static final int DEFAULT_TIMEOUT = 30_000;
     private static final int MAX_TIMEOUT = 120_000;
 
@@ -88,22 +91,29 @@ public class ShellExecutorPlugin extends Plugin {
 
         String workDir = cwd == null || cwd.trim().isEmpty() ? "/root" : cwd.trim();
         List<String> args = new ArrayList<>();
-        args.add("--kill-on-exit");
-        args.add("--link2symlink");
-        args.add("-0");
-        args.add("-r");
-        args.add(rootfs.getAbsolutePath());
-        args.add("-b");
-        args.add("/dev");
-        args.add("-b");
-        args.add("/proc");
-        args.add("-b");
-        args.add("/sys");
-        args.add("-b");
-        args.add("/dev/urandom:/dev/random");
-        // 只把共享存储挂到 /sdcard，手机根 / 是只读分区，挂进去只会满屏 Permission denied
-        args.add("-b");
-        args.add("/storage/emulated/0:/sdcard");
+        // 终端管理里改过 proot 挂载指令就用改过的那份；没改过用内置参数
+        String customArgs = RootfsManager.getCustomProotArgs(ctx);
+        List<String> customList = RootfsManager.expandProotArgs(customArgs, rootfs, workDir);
+        if (customList.isEmpty()) {
+            args.add("--kill-on-exit");
+            args.add("--link2symlink");
+            args.add("-0");
+            args.add("-r");
+            args.add(rootfs.getAbsolutePath());
+            args.add("-b");
+            args.add("/dev");
+            args.add("-b");
+            args.add("/proc");
+            args.add("-b");
+            args.add("/sys");
+            args.add("-b");
+            args.add("/dev/urandom:/dev/random");
+            // 只把共享存储挂到 /sdcard，手机根 / 是只读分区，挂进去只会满屏 Permission denied
+            args.add("-b");
+            args.add("/storage/emulated/0:/sdcard");
+        } else {
+            args.addAll(customList);
+        }
         args.add("-w");
         args.add(workDir);
         args.add("/usr/bin/env");
@@ -266,7 +276,10 @@ public class ShellExecutorPlugin extends Plugin {
 
     private static final class Drain extends Thread {
         private final InputStream in;
-        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        private final ByteArrayOutputStream head = new ByteArrayOutputStream();
+        private final byte[] tail = new byte[TAIL_OUTPUT];
+        private int tailPos = 0;
+        private long total = 0;
 
         Drain(InputStream in) {
             this.in = in;
@@ -279,22 +292,58 @@ public class ShellExecutorPlugin extends Plugin {
             try {
                 int n;
                 while ((n = in.read(chunk)) > 0) {
-                    if (buffer.size() < MAX_OUTPUT) {
-                        buffer.write(chunk, 0, Math.min(n, MAX_OUTPUT - buffer.size()));
-                    }
-                    // 超出上限后继续读但不保存，防止子进程被管道写满卡死
+                    append(chunk, n);
                 }
             } catch (Exception ignored) {
                 // 进程被 kill 时读端会抛，属正常结束
             }
         }
 
-        String text() {
-            String text = dropFuseNoise(buffer.toString());
-            if (buffer.size() >= MAX_OUTPUT) {
-                text += "\n…（输出已截断）";
+        /** 只保留头部和滚动的尾部，中间日志直接丢弃，避免大输出把内存和桥都撑爆 */
+        private synchronized void append(byte[] chunk, int n) {
+            total += n;
+            int off = 0;
+            int len = n;
+            int headRoom = HEAD_OUTPUT - head.size();
+            if (headRoom > 0) {
+                int take = Math.min(len, headRoom);
+                head.write(chunk, off, take);
+                off += take;
+                len -= take;
             }
-            return text;
+            while (len > 0) {
+                int take = Math.min(len, TAIL_OUTPUT - tailPos);
+                System.arraycopy(chunk, off, tail, tailPos, take);
+                tailPos = (tailPos + take) % TAIL_OUTPUT;
+                off += take;
+                len -= take;
+            }
+        }
+
+        synchronized String text() {
+            long afterHead = Math.max(0, total - head.size());
+            int tailSize = (int) Math.min(afterHead, TAIL_OUTPUT);
+            int start = afterHead > TAIL_OUTPUT ? tailPos : 0;
+            byte[] tailBytes = new byte[tailSize];
+            if (tailSize > 0) {
+                int first = Math.min(tailSize, TAIL_OUTPUT - start);
+                System.arraycopy(tail, start, tailBytes, 0, first);
+                if (first < tailSize) {
+                    System.arraycopy(tail, 0, tailBytes, first, tailSize - first);
+                }
+            }
+            long omitted = afterHead - tailSize;
+            StringBuilder text = new StringBuilder();
+            text.append(new String(head.toByteArray(), StandardCharsets.UTF_8));
+            if (omitted > 0) {
+                text.append("\n…（输出过多，中间省略 ").append(omitted).append(" 字节）\n");
+            }
+            text.append(new String(tailBytes, StandardCharsets.UTF_8));
+            String cleaned = dropFuseNoise(text.toString());
+            if (omitted > 0) {
+                cleaned += "\n…（输出已截断）";
+            }
+            return cleaned;
         }
 
         /**

@@ -22,9 +22,13 @@ import {
 import { useChatStore } from '../../services/chat/store.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
+  MAX_TOOL_CALLS_MAX,
+  MAX_TOOL_CALLS_MIN,
   isChineseBrowser,
   setLocale,
   setLocation,
+  setMaxToolCalls,
+  setProotArgs,
   setProviderMode,
   setSuEnabled,
   setSystemPromptInject,
@@ -43,10 +47,14 @@ import {
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
 import {
   backupNativeTerminal,
+  factoryResetNativeTerminal,
+  fixNativeTerminalOwnership,
+  getNativeProotArgs,
   hasNativeTerminal,
   onNativeTerminalProgress,
   openNativeTerminal,
   restoreNativeTerminal,
+  setNativeProotArgs,
   type TerminalProgress,
 } from '../agent/terminalBridge.js'
 import { Button } from '../base/Button.js'
@@ -147,9 +155,10 @@ const AiSection = () => {
     showToast({ key: 'customApiSaved' })
   }
   return (
-    <div className={styles.cell}>
-      <div className={styles.apiKey}>
-        <div className={styles.label}>{t('aiPromptInjectTitle')}</div>
+    <>
+      <div className={styles.cell}>
+        <div className={styles.apiKey}>
+          <div className={styles.label}>{t('aiPromptInjectTitle')}</div>
         <div className={styles.description}>{t('aiPromptInjectDescription')}</div>
         <textarea
           className={styles.promptTextarea}
@@ -169,18 +178,77 @@ const AiSection = () => {
             {t('customApiSave')}
           </button>
         </div>
-        <div className={styles.description}>{t('aiPromptInjectHint')}</div>
+          <div className={styles.description}>{t('aiPromptInjectHint')}</div>
+        </div>
+      </div>
+      <MaxToolCallsSetting />
+    </>
+  )
+}
+
+/** 单轮对话的 Agent 工具调用上限：整数输入，越界或非法值时禁用保存 */
+const MaxToolCallsSetting = () => {
+  const t = useTranslate()
+  const saved = useSettings((state) => state.maxToolCalls)
+  const [value, setValue] = useState(String(saved))
+  const trimmed = value.trim()
+  const parsed = Number(trimmed)
+  const valid =
+    trimmed !== '' &&
+    Number.isInteger(parsed) &&
+    parsed >= MAX_TOOL_CALLS_MIN &&
+    parsed <= MAX_TOOL_CALLS_MAX
+  const save = () => {
+    if (!valid) {
+      return
+    }
+    setValue(String(setMaxToolCalls(parsed)))
+    showToast({ key: 'customApiSaved' })
+  }
+  return (
+    <div className={styles.cell}>
+      <div className={styles.apiKey}>
+        <div className={styles.label}>{t('aiMaxToolCallsTitle')}</div>
+        <div className={styles.description}>{t('aiMaxToolCallsDescription')}</div>
+        <div className={styles.toolCallsRow}>
+          <input
+            className={styles.customInput}
+            type="number"
+            inputMode="numeric"
+            min={MAX_TOOL_CALLS_MIN}
+            max={MAX_TOOL_CALLS_MAX}
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                save()
+              }
+            }}
+          />
+          <button type="button" className={styles.saveButton} disabled={!valid} onClick={save}>
+            {t('customApiSave')}
+          </button>
+        </div>
+        <div className={styles.description}>
+          {valid
+            ? t('aiMaxToolCallsHint', { count: saved })
+            : t('aiMaxToolCallsInvalid', { min: MAX_TOOL_CALLS_MIN, max: MAX_TOOL_CALLS_MAX })}
+        </div>
       </div>
     </div>
   )
 }
 
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
 /** 终端管理：原生终端两个入口，proot Ubuntu 与 Android 原生 shell 各开各的窗口 */
+
 const TerminalSection = () => {
   const t = useTranslate()
-  const [busy, setBusy] = useState<'backup' | 'restore' | null>(null)
+  const [busy, setBusy] = useState<'backup' | 'restore' | 'fix' | 'reset' | null>(null)
   const [progress, setProgress] = useState<TerminalProgress | null>(null)
-  const active = useRef<'backup' | 'restore' | null>(null)
+  const [resetConfirm, setResetConfirm] = useState(false)
+  const active = useRef<TerminalProgress['operation'] | null>(null)
   useEffect(
     () =>
       onNativeTerminalProgress((next) => {
@@ -218,11 +286,7 @@ const TerminalSection = () => {
           : t('terminalBackupFailed', { message: t('agentTerminalWebOnly') })
       )
     } catch (error) {
-      showToast(
-        t('terminalBackupFailed', {
-          message: error instanceof Error ? error.message : String(error),
-        })
-      )
+      showToast(t('terminalBackupFailed', { message: errorText(error) }))
     } finally {
       active.current = null
       setProgress(null)
@@ -242,17 +306,58 @@ const TerminalSection = () => {
         showToast(t('terminalRestoreDone'))
       }
     } catch (error) {
-      showToast(
-        t('terminalRestoreFailed', {
-          message: error instanceof Error ? error.message : String(error),
-        })
-      )
+      showToast(t('terminalRestoreFailed', { message: errorText(error) }))
     } finally {
       active.current = null
       setProgress(null)
       setBusy(null)
     }
   }
+  const fixOwnership = async () => {
+    if (!hasNativeTerminal()) {
+      showToast(t('agentTerminalWebOnly'))
+      return
+    }
+    setBusy('fix')
+    try {
+      await fixNativeTerminalOwnership()
+      showToast(t('terminalFixOwnershipDone'))
+    } catch (error) {
+      showToast(t('terminalFixOwnershipFailed', { message: errorText(error) }))
+    } finally {
+      setBusy(null)
+    }
+  }
+  const factoryReset = async () => {
+    setResetConfirm(false)
+    if (!hasNativeTerminal()) {
+      showToast(t('agentTerminalWebOnly'))
+      return
+    }
+    active.current = 'reset'
+    setBusy('reset')
+    setProgress({ operation: 'reset', percent: 0, message: t('terminalFactoryResetBusy') })
+    try {
+      await factoryResetNativeTerminal()
+      showToast(t('terminalFactoryResetDone'))
+    } catch (error) {
+      showToast(t('terminalFactoryResetFailed', { message: errorText(error) }))
+    } finally {
+      active.current = null
+      setProgress(null)
+      setBusy(null)
+    }
+  }
+  const progressKey = {
+    backup: 'terminalBackupTitle',
+    restore: 'terminalRestoreTitle',
+    reset: 'terminalFactoryResetTitle',
+  } as const
+  const busyKey = {
+    backup: 'terminalBackupBusy',
+    restore: 'terminalRestoreBusy',
+    reset: 'terminalFactoryResetBusy',
+  } as const
   return (
     <>
       <SettingCell
@@ -305,18 +410,42 @@ const TerminalSection = () => {
           </Button>
         }
       />
+      <ProotArgsSetting />
+      <SettingCell
+        label={t('terminalRecoverTitle')}
+        description={t('terminalRecoverDesc')}
+        status={null}
+        action={
+          <div className={styles.recoverActions}>
+            <Button
+              variant="outlined"
+              size="m"
+              disabled={busy !== null}
+              onClick={() => void fixOwnership()}
+            >
+              {busy === 'fix' ? t('terminalFixOwnershipBusy') : t('terminalFixOwnershipAction')}
+            </Button>
+            <Button
+              variant="dangerOutlined"
+              size="m"
+              disabled={busy !== null}
+              onClick={() => setResetConfirm(true)}
+            >
+              {busy === 'reset' ? t('terminalFactoryResetBusy') : t('terminalFactoryResetAction')}
+            </Button>
+          </div>
+        }
+      />
       {progress ? (
         <Modal
-          title={t(
-            progress.operation === 'backup' ? 'terminalBackupTitle' : 'terminalRestoreTitle'
-          )}
+          title={t(progressKey[progress.operation as keyof typeof progressKey])}
           className={styles.importConfirm}
           onClose={() => {}}
         >
           <div className={styles.importProgress}>
             <div className={styles.importProgressText}>
               {progress.message ??
-                t(progress.operation === 'backup' ? 'terminalBackupBusy' : 'terminalRestoreBusy')}{' '}
+                t(busyKey[progress.operation as keyof typeof busyKey] ?? 'terminalRestoreBusy')}{' '}
               {Math.round(progress.percent)}%
             </div>
             <div className={styles.importProgressTrack}>
@@ -328,7 +457,98 @@ const TerminalSection = () => {
           </div>
         </Modal>
       ) : null}
+      {resetConfirm ? (
+        <Modal
+          title={t('terminalFactoryResetConfirmTitle')}
+          className={styles.deleteConfirm}
+          onClose={() => setResetConfirm(false)}
+          footer={
+            <div className={styles.deleteActions}>
+              <Button variant="outlined" autoFocus onClick={() => setResetConfirm(false)}>
+                {t('cancel')}
+              </Button>
+              <Button variant="danger" onClick={() => void factoryReset()}>
+                {t('terminalFactoryResetAction')}
+              </Button>
+            </div>
+          }
+        >
+          {t('terminalFactoryResetConfirmContent')}
+        </Modal>
+      ) : null}
     </>
+  )
+}
+
+/**
+ * proot 挂载指令：直接把原生当前生效的原文摊在输入框里（含 proot 前缀），
+ * 改完保存即同步到原生；留空 / 恢复默认 = 回到内置的自动探测。
+ */
+const ProotArgsSetting = () => {
+  const t = useTranslate()
+  const saved = useSettings((state) => state.prootArgs)
+  const [value, setValue] = useState(saved)
+  useEffect(() => {
+    let alive = true
+    void getNativeProotArgs()
+      .then((result) => {
+        if (!alive || !result || result.text.trim() === '') {
+          return
+        }
+        setValue(result.text)
+      })
+      .catch((error) => {
+        if (alive) {
+          showToast(t('terminalProotArgsLoadFailed', { message: errorText(error) }))
+        }
+      })
+    return () => {
+      alive = false
+    }
+  }, [t])
+  const save = async (next: string) => {
+    setProotArgs(next)
+    try {
+      const result = await setNativeProotArgs(next)
+      if (result) {
+        setValue(result.text)
+      }
+    } catch (error) {
+      showToast(t('terminalProotArgsLoadFailed', { message: errorText(error) }))
+      return
+    }
+    showToast({ key: 'customApiSaved' })
+  }
+  return (
+    <div className={styles.cell}>
+      <div className={styles.apiKey}>
+        <div className={styles.label}>{t('terminalProotArgsTitle')}</div>
+        <div className={styles.description}>{t('terminalProotArgsDescription')}</div>
+        <textarea
+          className={styles.prootArgs}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          rows={4}
+          value={value}
+          placeholder="proot --kill-on-exit --link2symlink -0 -r {rootfs} -b /dev -b /proc -b /sys"
+          onChange={(event) => setValue(event.target.value)}
+        />
+        <div className={styles.description}>{t('terminalProotArgsHint')}</div>
+        <div className={styles.prootArgsActions}>
+          <button
+            type="button"
+            className={styles.prootArgsReset}
+            onClick={() => void save('')}
+          >
+            {t('terminalProotArgsReset')}
+          </button>
+          <button type="button" className={styles.saveButton} onClick={() => void save(value)}>
+            {t('customApiSave')}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 

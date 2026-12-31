@@ -40,7 +40,7 @@ const { messages, stopReason } = await runAgent({
 })
 ```
 
-事件顺序：`turn_start` → (`thinking` / `text`) → (`tool_call` → `tool_result` / `turn_error`)\* → `turn_end` → … → `done`。
+事件顺序不再固定为「先说完再执行」：`turn_start` 后，`thinking` / `text` / `tool_call` / `tool_result` 会按实际到达顺序穿插，模型一边输出后续正文，shell 一边在后台跑；本轮流结束后发 `turn_end`，等所有工具结果收齐再进入下一轮，最后发 `done`。
 
 `messages` 是完整上下文，含 assistant 的 `tool_use` 与 user 的 `tool_result`，可直接落库；下次追问时把它拼在新提问前面即可。
 
@@ -50,16 +50,18 @@ const { messages, stopReason } = await runAgent({
 - `clientTools`：自定义客户端工具，缺省用 `AGENT_TOOLS`。
 - `serverTools`：服务端工具声明（官方接口的联网搜索等），与客户端工具共存。
 - `stream`：自定义事件流，第三方 / 本地 OpenAI 兼容接口传入；缺省走官方 `streamMessage`。
-- `maxTurns`：缺省 8。
+- `maxTurns`：取设置项「最大工具调用次数」（1–999，默认 20）。
 
 ## 循环规则
 
 - 只认 `stop_reason === 'tool_use'` 且本轮确实收到 `tool_use` 块时继续，否则结束。
-- `tool_use.input` 由 `input_json_delta` 分片拼成，`content_block_stop` 后才 `JSON.parse`；解析失败按空对象执行并回填错误。
+- `tool_use.input` 由 `input_json_delta` 分片拼成，`content_block_stop` 时立刻 `JSON.parse` 并启动工具，不阻塞后续正文/思考继续流式到达；解析失败按空对象执行并回填错误。
+- 第三方 OpenAI 兼容流在工具入参凑成完整 JSON 时立即下发该工具块，所以 `content` 与 `tool_calls` 混在一起时仍能边说话边执行。
 - 开启思考时，思考块连同 `signature` 一起回传，保证工具往返连续。
-- `maxTurns` 缺省 8，达到上限返回 `stopReason: 'max_turns'`。
+- `maxTurns` 默认 20（设置项可调 1–999），达到上限返回 `stopReason: 'max_turns'`。
+- 设置项 `maxToolCalls` 限制单轮工具调用次数；界面将本轮工具调用折叠为一行一条摘要，多个调用并行执行并与正文流式输出同时进行。
 - 中止（`signal.aborted`）抛 `name === 'AbortError'` 的错误，不写回 tool_result。
-- 多个工具调用并行下发时串行执行，全部结果塞进**同一条** user 消息的多个 `tool_result` 块。
+- 同一轮多个工具调用会在各自的块结束时立即启动（并行执行），结果按调用顺序塞进**同一条** user 消息的多个 `tool_result` 块。
 
 ## mock 与真机
 
@@ -72,7 +74,7 @@ response = { exitCode, stdout, stderr, durationMs?, cwd? }
 
 没有原生桥时走 mock：`pwd` / `ls` / `cat` / `echo` / `whoami` / `date` / `uname` / `python3 -c "print(...)"` / `./gradlew`，其余返回 127；`rm -rf /`、`mkfs`、`dd` 之类返回 126 并标记拒绝。结果里的 `mock: true` 会透传到 `tool_result`，提示模型这是模拟结果。
 
-真机侧（`ShellExecutorPlugin`）会再拦截一次危险命令并做强杀超时；输出前端按 12000 字符截断，避免撑爆上下文。更长的输出只在界面展示里保留，回传模型用精简内容（`modelContent`）。
+真机侧（`ShellExecutorPlugin`）会再拦截一次危险命令并做强杀超时，运行时只保留输出头尾（头部 32KB + 尾部 16KB），不会因为日志刷屏无限涨内存；前端再按 8000 字符头尾截断，回传模型用精简内容（`modelContent`，上限 3000 字符）。Root 通讯桥同样在命令运行中就把缓冲区封顶，避免超大输出拖死应用。
 
 ## 已知边界
 

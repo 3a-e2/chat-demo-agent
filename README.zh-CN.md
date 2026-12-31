@@ -20,12 +20,13 @@
 - 编辑历史回复：可修改对话中已有的 AI 回答，后续请求沿用修改后的内容。
 - 应用保活：打开应用即常驻低优先级前台通知，不依赖终端模式，划掉任务后进程仍可存活。
 - 提示词注入：设置中保存的文本会自动追加到每次请求的 system 提示词，对所有会话和 Agent 生效。
-- Agent 模式：可让模型执行 Shell 命令，DeepSeek 官方接口、第三方接口与本地模型均支持，危险命令会被拦截。
-- 终端管理：提供 Ubuntu（proot）终端和 Android 原生终端；AI 执行命令时可选择 Ubuntu / Android / 混用；Ubuntu 环境可打包为 tar.gz 保存到 Download 目录，也可从备份恢复。
+- Agent 模式：可让模型真正执行 Shell 命令，DeepSeek 官方接口、第三方接口与本地模型均支持；最大工具调用次数可在 1–999 之间设置（默认 20），输出只保留头部 32KB 与尾部 16KB，危险命令会被拦截并强制超时结束。
+- 工具调用面板：本轮工具调用以折叠区展示，一行一条摘要，点开才显示完整命令与输出；多个调用并行执行，不阻塞正文流式输出。
+- 终端管理：提供 Ubuntu（proot）终端和 Android 原生终端；AI 执行命令时可选择 Ubuntu / Android / 混用；proot 挂载指令可直接编辑原文（`{rootfs}` 占位替换，留空恢复自动探测）；Ubuntu 环境可打包为 tar.gz 保存到 Download 目录，也可从备份恢复；环境异常时支持「保留修复」（root 下把 rootfs 文件所有者改回应用 UID）与「彻底恢复」（删除后重新释放内置 rootfs，带二次确认）。
 
 ## Android 应用
 
-Android 版本（包名 `com.deepseek.web`，当前版本 2.3.2）使用 Capacitor 壳包裹网页界面，并内置终端：
+Android 版本（包名 `com.deepseek.web`，当前版本 2.4.0）使用 Capacitor 壳包裹网页界面，并内置终端：
 
 - 终端渲染基于 Termux 的 `terminal-emulator` / `terminal-view`。
 - Ubuntu rootfs 随 APK 打包，首次使用时释放到应用私有目录，支持 `apt`。

@@ -19,6 +19,7 @@ import {
   getAreaTitle,
   isDeepSearchKind,
   isImageSearchKind,
+  type AgentToolStep,
   type FindStep,
   type OpenStep,
   type PageItem,
@@ -30,6 +31,7 @@ import {
 } from '../../services/chat/view.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { ToolCallCard } from '../agent/ToolCallCard.js'
+import { AgentToolsPanel } from '../agent/AgentToolsPanel.js'
 import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
@@ -65,7 +67,6 @@ export const ReplyArea = memo(function ReplyArea({
   streaming: boolean
   hasResponse: boolean
 }) {
-  const t = useTranslate()
   const [open, setOpen] = useState(true)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
@@ -76,12 +77,12 @@ export const ReplyArea = memo(function ReplyArea({
   const thinking = message.thinking ?? view.steps.some((step) => step.type === 'thinking')
   const title = thinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
   const stopped = !streaming && !hasResponse
-  const toolCount = view.steps.filter((step) => step.type === 'agent_tool').length
+  // 工具调用单独收进小面板，思考时间线里不再逐条摊开
+  const toolSteps = view.steps.filter((step): step is AgentToolStep => step.type === 'agent_tool')
+  const timelineSteps = view.steps.filter((step) => step.type !== 'agent_tool')
   return (
     <div className={styles.area}>
-      {toolCount > 0 ? (
-        <div className={styles.toolCount}>{t('agentToolsUsed', { count: toolCount })}</div>
-      ) : null}
+      {toolSteps.length > 0 ? <AgentToolsPanel steps={toolSteps} /> : null}
       {title ? (
         <div className={styles.title} onClick={() => setOpen((value) => !value)}>
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)}>
@@ -93,14 +94,14 @@ export const ReplyArea = memo(function ReplyArea({
       ) : null}
       {open || !title ? (
         <div className={styles.steps}>
-          {view.steps.map((step, index) => (
+          {timelineSteps.map((step, index) => (
             <StepItem
               key={stepKey(step, index)}
               step={step}
               message={message}
               sources={view.sources}
               streaming={streaming}
-              isLast={index === view.steps.length - 1}
+              isLast={index === timelineSteps.length - 1}
             />
           ))}
         </div>

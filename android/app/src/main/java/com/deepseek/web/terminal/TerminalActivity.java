@@ -430,8 +430,19 @@ public class TerminalActivity extends AppCompatActivity
             RootfsManager.prepareNetwork(fRootfs);
             RootfsManager.prepareMountPoints(fRootfs);
             List<File> preloads = RootfsManager.preloadLibs(TerminalActivity.this);
-            Plan plan = pickPlan(fProot, fLoader, fRootfs, fTmp, fL2s, preloads);
-            List<String> args = buildArgs(plan, fRootfs, preloads);
+            // 终端管理里改过 proot 挂载指令就按改过的来（不再跑探针）；没改过还是自动挑方案
+            List<String> customArgs = RootfsManager.expandProotArgs(
+                    RootfsManager.getCustomProotArgs(TerminalActivity.this), fRootfs, "/root");
+            final Plan plan;
+            final List<String> args;
+            if (customArgs.isEmpty()) {
+                plan = pickPlan(fProot, fLoader, fRootfs, fTmp, fL2s, preloads);
+                args = buildArgs(plan, fRootfs, preloads);
+            } else {
+                // 用户自己写的参数：直接用，方案只用来定环境变量
+                plan = PLANS[0];
+                args = new ArrayList<>(customArgs);
+            }
             args.add("-w");
             args.add("/root");
             args.add("/usr/bin/env");

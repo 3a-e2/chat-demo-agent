@@ -340,4 +340,127 @@ public class TermuxTerminalPlugin extends Plugin {
         }
         return target.getAbsolutePath();
     }
+
+    // ---------------- 终端管理：proot 挂载指令 / 环境恢复 ----------------
+
+    /** 当前生效的 proot 挂载指令原文（{rootfs} 已展开成本机真实路径），给设置页直接展示与编辑 */
+    @PluginMethod
+    public void getProotArgs(PluginCall call) {
+        Context ctx = getContext();
+        File rootfs = RootfsManager.rootfsDir(ctx);
+        String custom = RootfsManager.getCustomProotArgs(ctx);
+        String raw = custom.trim().isEmpty() ? RootfsManager.defaultProotArgsText(ctx) : custom;
+        JSObject ret = new JSObject();
+        ret.put("custom", !custom.trim().isEmpty());
+        ret.put("text", RootfsManager.prettyProotArgs(raw, rootfs));
+        call.resolve(ret);
+    }
+
+    /** 保存自定义的 proot 挂载指令；传空串就是恢复内置自动探测 */
+    @PluginMethod
+    public void setProotArgs(PluginCall call) {
+        Context ctx = getContext();
+        String value = call.getString("value", "");
+        if (value == null) value = "";
+        // 本机真实路径收回成 {rootfs} 再存，换设备也不会指错目录
+        String stored = value.trim().isEmpty()
+                ? ""
+                : RootfsManager.abstractProotArgs(value, RootfsManager.rootfsDir(ctx));
+        RootfsManager.setCustomProotArgs(ctx, stored);
+        JSObject ret = new JSObject();
+        ret.put("custom", !stored.trim().isEmpty());
+        ret.put("text", value.trim().isEmpty()
+                ? RootfsManager.prettyProotArgs(RootfsManager.defaultProotArgsText(ctx), RootfsManager.rootfsDir(ctx))
+                : value);
+        call.resolve(ret);
+    }
+
+    /**
+     * 保留修复：只把 rootfs 里文件的所有者改回本应用 uid（带上可写位），不动内容。
+     * 必须走 root 通道，没开「启用 su」或不给授权就明确拒绝。
+     */
+    @PluginMethod
+    public void fixOwnership(PluginCall call) {
+        final Context ctx = getContext();
+        new Thread(() -> {
+            File rootfs = RootfsManager.rootfsDir(ctx);
+            if (!rootfs.isDirectory()) {
+                call.reject("还没有 Ubuntu 环境，先打开一次终端");
+                return;
+            }
+            if (!RootBridge.isEnabled(ctx)) {
+                call.reject("保留修复需要 root：请先在「通用设置」里打开「启用 su」");
+                return;
+            }
+            if (!RootBridge.ensureStarted()) {
+                call.reject("拿不到 root 权限（su 未授权或设备没有 root）");
+                return;
+            }
+            int uid = android.os.Process.myUid();
+            String path = RootBridge.quote(rootfs.getAbsolutePath());
+            RootBridge.Result result = RootBridge.exec(
+                    "chown -R " + uid + ":" + uid + " " + path
+                            + " && chmod -R u+rwX " + path
+                            + " && echo OWNER-FIXED",
+                    180_000);
+            if (result.exitCode != 0) {
+                call.reject("保留修复失败：" + (result.output == null || result.output.trim().isEmpty()
+                        ? ("退出码 " + result.exitCode)
+                        : result.output.trim()));
+                return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("fixed", true);
+            ret.put("uid", uid);
+            call.resolve(ret);
+        }, "proot-fix-ownership").start();
+    }
+
+    /** 彻底恢复：结束 Ubuntu 会话、删掉整个 rootfs，再从 APK 内置包重新释放一份 */
+    @PluginMethod
+    public void factoryReset(PluginCall call) {
+        final Context ctx = getContext();
+        new Thread(() -> {
+            try {
+                reportProgress("reset", 0, "正在结束终端会话…");
+                TermSessionService.closeAll(ctx, "ubuntu");
+                File rootfs = RootfsManager.rootfsDir(ctx);
+                reportProgress("reset", 3, "正在删除旧的 Ubuntu 环境…");
+                RootfsManager.deleteRecursive(rootfs);
+                if (rootfs.exists()) {
+                    // 上次被中断留下的只读目录/断链软链，普通 delete 删不掉，放开权限再删一遍
+                    try {
+                        RootBridge.Result chmod = RootBridge.exec(
+                                "chmod -R u+rwX " + RootBridge.quote(rootfs.getAbsolutePath()), 60_000);
+                        if (chmod.exitCode != 0) {
+                            // 没 root 也不强求，下面的 install 会再试一次
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    RootfsManager.deleteRecursive(rootfs);
+                }
+                final int[] current = {3};
+                final String[] stage = {"正在重新释放内置 Ubuntu…"};
+                RootfsManager.install(ctx, new RootfsManager.Progress() {
+                    @Override
+                    public void onStatus(String text) {
+                        stage[0] = text;
+                        reportProgress("reset", current[0], text);
+                    }
+
+                    @Override
+                    public void onPercent(int percent) {
+                        current[0] = Math.max(current[0], 3 + percent * 96 / 100);
+                        reportProgress("reset", current[0], stage[0]);
+                    }
+                });
+                reportProgress("reset", 100, "终端环境已恢复");
+                JSObject ret = new JSObject();
+                ret.put("reset", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("彻底恢复失败：" + e.getMessage(), e);
+            }
+        }, "proot-factory-reset").start();
+    }
 }

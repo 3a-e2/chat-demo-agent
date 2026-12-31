@@ -21,8 +21,9 @@ import type { AgentToolCall, AgentToolOutcome, ToolRunner } from './types.js'
  * 一轮的流程：
  *   1. 发 messages（含历史 tool_use / tool_result）
  *   2. 消费 SSE，按 content_block 索引累积正文、思考与 tool_use 的 input_json_delta 分片
- *   3. stop_reason === 'tool_use' 时执行工具，把 assistant 块与 tool_result 追加进 messages
- *   4. 继续下一轮，直到模型不再调用工具、被中止或触及 maxTurns
+ *   3. 工具块 content_block_stop 时立刻启动执行，和本轮后续的正文/思考并行
+ *   4. 收齐工具结果后把 assistant 块与 tool_result 追加进 messages，继续下一轮；否则结束
+ *   5. 直到模型不再调用工具、被中止或触及 maxTurns
  *
  * 只负责编排，不碰 UI 和存储；所有中间态通过 onEvent 抛给调用方。
  */
@@ -124,14 +125,6 @@ const toAssistantBlocks = (
     return [toolUse]
   })
 
-/** 只收集本轮真正要执行的调用，顺带把解析失败的入参标出来 */
-const collectCalls = (blocks: (Accumulator | undefined)[]): AgentToolCall[] =>
-  blocks.flatMap((block) =>
-    block?.type === 'tool_use'
-      ? [{ id: block.id, name: block.name, input: parseToolInput(block) }]
-      : []
-  )
-
 /**
  * 跑完一次完整的 Agent 任务。中止时抛出 name 为 AbortError 的错误，
  * 其余异常（网络、协议、工具层以外的问题）原样抛出，由调用方决定如何展示。
@@ -196,123 +189,183 @@ export const runAgent = async (options: AgentOptions): Promise<AgentRunResult> =
     let turnUsage: MessageUsage | undefined
     let turnOutput: number | undefined
 
-    const events = stream ? stream(body) : streamMessage(apiKey, body, signal)
-    for await (const event of events) {
-      switch (event.type) {
-        case 'content_block_start': {
-          const block = event.content_block
-          if (block.type === 'text') {
-            blocks[event.index] = { type: 'text', text: block.text }
-            if (block.text) {
-              emit({ type: 'text', text: block.text })
-            }
-          } else if (block.type === 'thinking') {
-            blocks[event.index] = {
-              type: 'thinking',
-              thinking: block.thinking,
-              signature: block.signature ?? '',
-            }
-            if (block.thinking) {
-              emit({ type: 'thinking', text: block.thinking })
-            }
-          } else if (block.type === 'tool_use') {
-            // input 此时基本是 {}，真正的入参从 delta 里一片片拼
-            blocks[event.index] = {
-              type: 'tool_use',
-              id: block.id,
-              name: block.name,
-              json: '',
-              parseError: false,
-            }
-          }
-          // 服务端工具块（搜索、读链接）不在本循环消费，直接跳过
-          break
+    // 工具在 content_block_stop 时立即执行，和同一轮后续的文本 / 思考并行；
+    // toolAbort 在用户中止或流异常时切断工具，避免过期结果继续写回界面。
+    const toolAbort = new AbortController()
+    const abortTools = () => toolAbort.abort()
+    if (signal.aborted) {
+      toolAbort.abort()
+    } else {
+      signal.addEventListener('abort', abortTools, { once: true })
+    }
+    let streamOk = true
+
+    const calls: AgentToolCall[] = []
+    const started = new Set<number>()
+    const tasks: Promise<{ call: AgentToolCall; result?: ToolResultBlockParam; aborted?: boolean }>[] = []
+
+    const startTool = (call: AgentToolCall) => {
+      calls.push(call)
+      emit({ type: 'tool_call', call })
+      const task = (async () => {
+        if (toolAbort.signal.aborted) {
+          return { call, aborted: true }
         }
-        case 'content_block_delta': {
-          const block = blocks[event.index]
-          const delta = event.delta
-          if (!block) {
-            break
+        let outcome: AgentToolOutcome
+        try {
+          outcome = await executeTool(call, { signal: toolAbort.signal })
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') {
+            return { call, aborted: true }
           }
-          if (block.type === 'text' && delta.type === 'text_delta') {
-            block.text += delta.text
-            emit({ type: 'text', text: delta.text })
-          } else if (block.type === 'thinking' && delta.type === 'thinking_delta') {
-            block.thinking += delta.thinking
-            emit({ type: 'thinking', text: delta.thinking })
-          } else if (block.type === 'thinking' && delta.type === 'signature_delta') {
-            block.signature += delta.signature
-          } else if (block.type === 'tool_use' && delta.type === 'input_json_delta') {
-            block.json += delta.partial_json
-          }
-          break
+          const message = error instanceof Error ? error.message : String(error)
+          outcome = { content: `工具执行失败：${message}`, isError: true, durationMs: 0 }
+          emit({ type: 'turn_error', turn, call, message })
         }
-        case 'message_delta':
-          stopReason = event.delta.stop_reason
-          // 输入/缓存只在 message_start 报，输出量在 message_delta 报最终值
-          if (event.usage) {
-            turnOutput = event.usage.output_tokens
-          }
-          break
-        case 'message_start':
-          turnUsage = event.message.usage
-          break
-        default:
-          break
-      }
+        // 整条流已经出错或用户已中止时，不再把迟到的结果写回界面
+        if (!streamOk || toolAbort.signal.aborted) {
+          return { call, aborted: true }
+        }
+        emit({ type: 'tool_result', call, outcome })
+        return {
+          call,
+          result: {
+            type: 'tool_result' as const,
+            tool_use_id: call.id,
+            content: outcome.modelContent ?? outcome.content,
+            ...(outcome.isError ? { is_error: true } : {}),
+          },
+        }
+      })()
+      tasks.push(task)
     }
 
-    flushUsage(turnUsage, turnOutput)
-    emit({ type: 'turn_end', turn, stopReason })
+    const emitToolCall = (index: number) => {
+      if (started.has(index)) {
+        return
+      }
+      const block = blocks[index]
+      if (!block || block.type !== 'tool_use') {
+        return
+      }
+      started.add(index)
+      startTool({ id: block.id, name: block.name, input: parseToolInput(block) })
+    }
 
-    const calls = collectCalls(blocks)
-    const assistantBlocks = toAssistantBlocks(blocks)
+    try {
+      const events = stream ? stream(body) : streamMessage(apiKey, body, signal)
+      try {
+        for await (const event of events) {
+          switch (event.type) {
+            case 'content_block_start': {
+              const block = event.content_block
+              if (block.type === 'text') {
+                blocks[event.index] = { type: 'text', text: block.text }
+                if (block.text) {
+                  emit({ type: 'text', text: block.text })
+                }
+              } else if (block.type === 'thinking') {
+                blocks[event.index] = {
+                  type: 'thinking',
+                  thinking: block.thinking,
+                  signature: block.signature ?? '',
+                }
+                if (block.thinking) {
+                  emit({ type: 'thinking', text: block.thinking })
+                }
+              } else if (block.type === 'tool_use') {
+                // input 此时基本是 {}，真正的入参从 delta 里一片片拼
+                blocks[event.index] = {
+                  type: 'tool_use',
+                  id: block.id,
+                  name: block.name,
+                  json: '',
+                  parseError: false,
+                }
+              }
+              // 服务端工具块（搜索、读链接）不在本循环消费，直接跳过
+              break
+            }
+            case 'content_block_delta': {
+              const block = blocks[event.index]
+              const delta = event.delta
+              if (!block) {
+                break
+              }
+              if (block.type === 'text' && delta.type === 'text_delta') {
+                block.text += delta.text
+                emit({ type: 'text', text: delta.text })
+              } else if (block.type === 'thinking' && delta.type === 'thinking_delta') {
+                block.thinking += delta.thinking
+                emit({ type: 'thinking', text: delta.thinking })
+              } else if (block.type === 'thinking' && delta.type === 'signature_delta') {
+                block.signature += delta.signature
+              } else if (block.type === 'tool_use' && delta.type === 'input_json_delta') {
+                block.json += delta.partial_json
+              }
+              break
+            }
+            case 'content_block_stop': {
+              // 这一块已经完整：工具立刻启动，不阻塞后续内容继续流式到达
+              emitToolCall(event.index)
+              break
+            }
+            case 'message_delta':
+              stopReason = event.delta.stop_reason
+              // 输入/缓存只在 message_start 报，输出量在 message_delta 报最终值
+              if (event.usage) {
+                turnOutput = event.usage.output_tokens
+              }
+              break
+            case 'message_start':
+              turnUsage = event.message.usage
+              break
+            default:
+              break
+          }
+        }
+      } catch (error) {
+        streamOk = false
+        toolAbort.abort()
+        throw error
+      }
 
-    // 没有工具调用：对话结束
-    if (stopReason !== 'tool_use' || calls.length === 0) {
+      // 兼容没发 content_block_stop 的实现：流结束后把剩余工具块补发并启动
+      for (const [index, block] of blocks.entries()) {
+        if (block?.type === 'tool_use') {
+          emitToolCall(index)
+        }
+      }
+
+      flushUsage(turnUsage, turnOutput)
+      emit({ type: 'turn_end', turn, stopReason })
+
+      const settled = await Promise.all(tasks)
+      if (signal.aborted || settled.some((item) => item.aborted)) {
+        throw abortError()
+      }
+
+      const assistantBlocks = toAssistantBlocks(blocks)
+
+      // 没有工具调用：对话结束
+      if (stopReason !== 'tool_use' || calls.length === 0) {
+        if (assistantBlocks.length) {
+          messages.push({ role: 'assistant', content: assistantBlocks })
+        }
+        emit({ type: 'done', turns: turn, stopReason, messages })
+        return { stopReason, turns: turn, messages, ...(sawUsage ? { usage: totalUsage } : {}) }
+      }
+
       if (assistantBlocks.length) {
         messages.push({ role: 'assistant', content: assistantBlocks })
       }
-      emit({ type: 'done', turns: turn, stopReason, messages })
-      return { stopReason, turns: turn, messages, ...(sawUsage ? { usage: totalUsage } : {}) }
+      const results = settled.flatMap((item) => (item.result ? [item.result] : []))
+      // 工具结果必须紧随本轮 assistant，成对回传后继续下一轮
+      messages.push({ role: 'user', content: results })
+    } finally {
+      signal.removeEventListener('abort', abortTools)
     }
-
-    if (assistantBlocks.length) {
-      messages.push({ role: 'assistant', content: assistantBlocks })
-    }
-    for (const call of calls) {
-      emit({ type: 'tool_call', call })
-    }
-
-    const results: ToolResultBlockParam[] = []
-    for (const call of calls) {
-      if (signal.aborted) {
-        throw abortError()
-      }
-      let outcome: AgentToolOutcome
-      try {
-        outcome = await executeTool(call, { signal })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        if (error instanceof Error && error.name === 'AbortError') {
-          throw abortError()
-        }
-        outcome = { content: `工具执行失败：${message}`, isError: true, durationMs: 0 }
-        emit({ type: 'turn_error', turn, call, message })
-      }
-      emit({ type: 'tool_result', call, outcome })
-      results.push({
-        type: 'tool_result',
-        tool_use_id: call.id,
-        content: outcome.modelContent ?? outcome.content,
-        ...(outcome.isError ? { is_error: true } : {}),
-      })
-    }
-
-    // 工具结果必须紧随本轮 assistant，成对回传后继续下一轮
-    messages.push({ role: 'user', content: results })
   }
-
   emit({ type: 'done', turns: maxTurns, stopReason: 'max_turns', messages })
   return {
     stopReason: 'max_turns',

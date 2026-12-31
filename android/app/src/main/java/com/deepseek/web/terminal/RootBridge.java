@@ -27,7 +27,10 @@ public final class RootBridge {
     private static final String PREFS = "root-bridge";
     private static final String KEY_GRANTED = "granted";
     private static final String KEY_ENABLED = "enabled";
-    private static final int MAX_OUTPUT = 256 * 1024;
+    /** 单次命令回传上限：运行中也要封顶，否则大日志会把整个进程拖到 OOM */
+    private static final int MAX_OUTPUT = 48 * 1024;
+    private static final int HEAD_OUTPUT = 32 * 1024;
+    private static final int TAIL_OUTPUT = MAX_OUTPUT - HEAD_OUTPUT;
     private static final AtomicInteger SEQ = new AtomicInteger();
 
     /** 命令执行结果；exitCode 124 表示超时，1 表示桥不可用 */
@@ -44,12 +47,25 @@ public final class RootBridge {
     /** 一次 exec 的等待状态，读线程往里填结果 */
     private static final class Waiter {
         final String marker;
+        /** 被滚动窗口丢掉的头部先留在这里，最终和尾部拼成头 + 尾 */
+        final StringBuilder head = new StringBuilder();
+        long omitted;
         boolean done;
         Result result;
         String error;
 
         Waiter(String marker) {
             this.marker = marker;
+        }
+
+        /** 缓冲区超限时，把即将从头部删掉的部分留在 head 里，只保留前 HEAD_OUTPUT 字符 */
+        void retainHead(StringBuilder buf, int drop) {
+            if (drop <= 0) return;
+            int keep = Math.min(drop, HEAD_OUTPUT - head.length());
+            if (keep > 0) {
+                head.append(buf, 0, keep);
+            }
+            omitted += drop - Math.max(0, keep);
         }
 
         void scan(StringBuilder buf) {
@@ -68,6 +84,9 @@ public final class RootBridge {
             String out = buf.substring(0, idx);
             // printf 在标记前多打了一个换行，去掉它，保留命令自己的输出
             if (out.endsWith("\n")) out = out.substring(0, out.length() - 1);
+            if (head.length() > 0) {
+                out = head + "\n…（输出过多，中间省略 " + omitted + " 字符）\n" + out;
+            }
             result = new Result(exit, out);
             done = true;
             int consume = end + 2;
@@ -246,6 +265,12 @@ public final class RootBridge {
                         buffer.append(chunk, 0, n);
                         if (waiter != null) {
                             waiter.scan(buffer);
+                            // 命令还在刷日志时也必须封顶：保留头部 + 滚动尾部，等标记到了再拼回去
+                            if (!waiter.done && buffer.length() > MAX_OUTPUT) {
+                                int drop = buffer.length() - TAIL_OUTPUT;
+                                waiter.retainHead(buffer, drop);
+                                buffer.delete(0, drop);
+                            }
                         }
                         // 没人等结果时别让缓冲区无限长（例如 shell 的杂散输出）
                         if (waiter == null && buffer.length() > MAX_OUTPUT) {

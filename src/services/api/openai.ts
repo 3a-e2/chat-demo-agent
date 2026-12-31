@@ -185,10 +185,6 @@ const readError = async (response: Response): Promise<ApiError> => {
   return new ApiError('http', message, response.status)
 }
 
-/** 思考块与正文块各占一个 index，按首次出现顺序创建 */
-const THINKING_INDEX = 0
-const TEXT_INDEX = 1
-
 export async function* streamCustomMessage(
   endpoint: { baseUrl: string; apiKey: string; model: string },
   body: CreateMessageRequest,
@@ -254,21 +250,91 @@ export async function* streamCustomMessage(
   const id = `custom-${Date.now()}`
   yield { type: 'message_start', message: { id, model: endpoint.model } }
 
+  let nextIndex = 0
   let thinkingOpen = false
+  let thinkingIndex = -1
   let textOpen = false
+  let textIndex = -1
+  let sawContent = false
   let finishReason: unknown
   let usage: MessageUsage | undefined
   let rawUsage: unknown
-  const toolCalls = new Map<number, { id: string; name: string; args: string }>()
+
+  type ToolEntry = { id: string; name: string; args: string; emitted: boolean }
+  const toolCalls = new Map<number, ToolEntry>()
 
   type RawToolCallDelta = {
     index?: number
     id?: string
     function?: { name?: string; arguments?: unknown }
   }
+
+  const closeThinking = function* (): Generator<MessageStreamEvent> {
+    if (!thinkingOpen) return
+    thinkingOpen = false
+    yield { type: 'content_block_stop', index: thinkingIndex }
+  }
+  const closeText = function* (): Generator<MessageStreamEvent> {
+    if (!textOpen) return
+    textOpen = false
+    yield { type: 'content_block_stop', index: textIndex }
+  }
+
+  // 工具入参一凑成完整 JSON 就立刻下发，让 Agent 循环能一边收后续正文一边执行 shell；
+  // 最后一小段残缺 / 空入参留到流结束再兜底发出。
+  const isCompleteArgs = (args: string) => {
+    const trimmed = args.trim()
+    if (!trimmed) return false
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      return typeof parsed === 'object' && parsed !== null
+    } catch {
+      return false
+    }
+  }
+
+  const emitToolCall = function* (
+    callIndex: number,
+    call: ToolEntry
+  ): Generator<MessageStreamEvent> {
+    if (call.emitted) return
+    call.emitted = true
+    yield* closeText()
+    yield* closeThinking()
+    const blockIndex = nextIndex++
+    yield {
+      type: 'content_block_start',
+      index: blockIndex,
+      content_block: {
+        type: 'tool_use',
+        id: call.id || `call_${id}_${callIndex}`,
+        name: call.name,
+        input: {},
+      },
+    }
+    if (call.args) {
+      yield {
+        type: 'content_block_delta',
+        index: blockIndex,
+        delta: { type: 'input_json_delta', partial_json: call.args },
+      }
+    }
+    yield { type: 'content_block_stop', index: blockIndex }
+  }
+
+  const emitCompletedToolCalls = function* (force: boolean): Generator<MessageStreamEvent> {
+    const ordered = [...toolCalls.entries()].sort(([a], [b]) => a - b)
+    for (const [callIndex, call] of ordered) {
+      if (call.emitted) continue
+      if (!force && (!call.name || !isCompleteArgs(call.args))) continue
+      yield* emitToolCall(callIndex, call)
+    }
+  }
+
   const mergeToolCall = (raw: RawToolCallDelta, fallbackIndex: number) => {
     const index = typeof raw.index === 'number' ? raw.index : fallbackIndex
-    const entry = toolCalls.get(index) ?? { id: '', name: '', args: '' }
+    const entry = toolCalls.get(index) ?? { id: '', name: '', args: '', emitted: false }
+    if (entry.emitted) return
     if (raw.id) {
       entry.id = raw.id
     }
@@ -321,78 +387,62 @@ export async function* streamCustomMessage(
       continue
     }
     const rawToolCalls = choice.delta?.tool_calls ?? choice.message?.tool_calls
-    if (rawToolCalls) {
+    if (rawToolCalls?.length) {
+      sawContent = true
       rawToolCalls.forEach((raw, index) => mergeToolCall(raw, index))
     }
     const reasoning = choice.delta?.reasoning_content
     if (reasoning) {
+      sawContent = true
       if (!thinkingOpen) {
+        yield* closeText()
+        thinkingIndex = nextIndex++
         thinkingOpen = true
         yield {
           type: 'content_block_start',
-          index: THINKING_INDEX,
+          index: thinkingIndex,
           content_block: { type: 'thinking', thinking: '', signature: '' },
         }
       }
       yield {
         type: 'content_block_delta',
-        index: THINKING_INDEX,
+        index: thinkingIndex,
         delta: { type: 'thinking_delta', thinking: reasoning },
       }
     }
     const text = choice.delta?.content
     if (text) {
+      sawContent = true
       if (!textOpen) {
+        yield* closeThinking()
+        textIndex = nextIndex++
         textOpen = true
         yield {
           type: 'content_block_start',
-          index: TEXT_INDEX,
+          index: textIndex,
           content_block: { type: 'text', text: '' },
         }
       }
       yield {
         type: 'content_block_delta',
-        index: TEXT_INDEX,
+        index: textIndex,
         delta: { type: 'text_delta', text },
       }
+    }
+    if (rawToolCalls?.length) {
+      yield* emitCompletedToolCalls(false)
     }
     if (choice.finish_reason) {
       finishReason = choice.finish_reason
     }
   }
 
-  if (!finishReason && !thinkingOpen && !textOpen && toolCalls.size === 0) {
+  if (!finishReason && !sawContent) {
     throw new ApiError('interrupted', '')
   }
-  if (thinkingOpen) {
-    yield { type: 'content_block_stop', index: THINKING_INDEX }
-  }
-  if (textOpen) {
-    yield { type: 'content_block_stop', index: TEXT_INDEX }
-  }
-  const orderedCalls = [...toolCalls.entries()].sort(([a], [b]) => a - b)
-  for (let i = 0; i < orderedCalls.length; i++) {
-    const [callIndex, call] = orderedCalls[i]
-    const blockIndex = 2 + i
-    yield {
-      type: 'content_block_start',
-      index: blockIndex,
-      content_block: {
-        type: 'tool_use',
-        id: call.id || `call_${id}_${callIndex}`,
-        name: call.name,
-        input: {},
-      },
-    }
-    if (call.args) {
-      yield {
-        type: 'content_block_delta',
-        index: blockIndex,
-        delta: { type: 'input_json_delta', partial_json: call.args },
-      }
-    }
-    yield { type: 'content_block_stop', index: blockIndex }
-  }
+  yield* emitCompletedToolCalls(true)
+  yield* closeText()
+  yield* closeThinking()
   usage = toUsage(rawUsage)
   yield {
     type: 'message_delta',

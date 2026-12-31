@@ -26,12 +26,15 @@ export const ToolCallCard = ({
   command,
   state,
   outcome,
+  full = false,
 }: {
   name: string
   /** 入参里的 command，尚未解析出时为 null */
   command: string | null
   state: 'running' | 'done'
   outcome?: AgentToolOutcome
+  /** 展开全部输出行（默认只露前 12 行） */
+  full?: boolean
 }) => {
   const t = useTranslate()
   const parsed = useMemo(() => splitOutcome(outcome?.content ?? ''), [outcome?.content])
@@ -41,7 +44,8 @@ export const ToolCallCard = ({
     () => [...parsed.stdout.split('\n'), ...(parsed.stderr ? parsed.stderr.split('\n') : [])],
     [parsed.stdout, parsed.stderr]
   )
-  const shown = lines.slice(0, MAX_LINES).join('\n')
+  const limit = full ? lines.length : MAX_LINES
+  const shown = lines.slice(0, limit).join('\n')
 
   const status =
     state === 'running'
@@ -59,8 +63,8 @@ export const ToolCallCard = ({
       </header>
       {parsed.mock ? <p className={styles.note}>{t('agentToolMock')}</p> : null}
       {shown ? <pre className={styles.output}>{shown}</pre> : null}
-      {lines.length > MAX_LINES ? (
-        <p className={styles.truncated}>{t('agentToolMoreLines', { count: lines.length - MAX_LINES })}</p>
+      {lines.length > limit ? (
+        <p className={styles.truncated}>{t('agentToolMoreLines', { count: lines.length - limit })}</p>
       ) : null}
     </section>
   )

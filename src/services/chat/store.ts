@@ -1254,6 +1254,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             thinking: effectiveThinking,
             thinkingBudget,
             clientTools,
+            // 单轮对话的工具调用上限，设置页里可调；触顶后循环自己收尾，回答照常落地
+            maxTurns: settings.maxToolCalls,
             serverTools: officialWebTools ? serverTools(initial.search ?? false) : [],
             stream:
               provider.kind === 'custom'

@@ -1,9 +1,9 @@
-# Android 工程说明（v2.3.2）
+# Android 工程说明（v2.4.0）
 
 ## 定位
 Android 应用 `com.deepseek.web`：Capacitor 壳承载 chat-demo 网页界面，并内置 Ubuntu（proot）终端、Android 原生终端，向网页层提供终端 / Shell / Root / 导出插件。
 
-- 版本：versionName `2.3.2`（versionCode `18`），minSdk `24`，compileSdk / targetSdk `36`（见 `android/variables.gradle`）
+- 版本：versionName `2.4.0`（versionCode `19`），minSdk `24`，compileSdk / targetSdk `36`（见 `android/variables.gradle`）
 - 工程根：`android/`
 
 ## 技术栈
@@ -17,8 +17,8 @@ Android 应用 `com.deepseek.web`：Capacitor 壳承载 chat-demo 网页界面�
 
 | 插件 | 文件 | 能力 |
 | --- | --- | --- |
-| `TermuxTerminal` | `terminal/TermuxTerminalPlugin.java` | `open({ mode })` 打开终端页（`ubuntu` / `android`）；`backup` 把 Ubuntu 环境打包为 tar.gz 保存到 Download；`restore` 从备份恢复 |
-| `ShellExecutor` | `terminal/ShellExecutorPlugin.java` | 供 Agent 执行一次性命令：`execute({ command, cwd?, timeout_ms?, environment? })` → `{ exitCode, stdout, stderr, durationMs, cwd }`。`environment` 取 `ubuntu`（缺省，proot）或 `android`（`/system/bin/sh`）；超时缺省 30s、上限 120s；破坏性命令（`rm -rf /`、`mkfs`、`dd if=` 等）正则拦截；输出上限 48KB |
+| `TermuxTerminal` | `terminal/TermuxTerminalPlugin.java` | `open({ mode })` 打开终端页（`ubuntu` / `android`）；`backup` 把 Ubuntu 环境打包为 tar.gz 保存到 Download；`restore` 从备份恢复；`getProotArgs` / `setProotArgs` 读写 proot 挂载指令原文（`{rootfs}` 占位，空串自动探测）；`fixOwnership` 保留修复（root 下把 rootfs 所有者改回应用 UID）；`factoryReset` 彻底恢复（删除并重新释放内置 rootfs） |
+| `ShellExecutor` | `terminal/ShellExecutorPlugin.java` | 供 Agent 执行一次性命令：`execute({ command, cwd?, timeout_ms?, environment? })` → `{ exitCode, stdout, stderr, durationMs, cwd }`。`environment` 取 `ubuntu`（缺省，proot）或 `android`（`/system/bin/sh`）；超时缺省 30s、上限 120s；破坏性命令（`rm -rf /`、`mkfs`、`dd if=` 等）正则拦截；输出运行中即封顶 48KB（头 32KB + 滚动尾 16KB） |
 | `RootBridge` | `terminal/RootBridgePlugin.java` | 查询 / 开关 root 桥：`status`、`setEnabled` |
 | `ChatExport` | `ChatExportPlugin.java` | `saveToDownloads({ filename, content })` 把聊天 Markdown 写入公共 Download（Android 10+ 走 MediaStore，以下走 File） |
 
@@ -31,10 +31,10 @@ Android 应用 `com.deepseek.web`：Capacitor 壳承载 chat-demo 网页界面�
 | `terminal/TerminalActivity.java` | 终端页：TerminalView 渲染、状态页 / 进度条、剪贴板、捏合缩放、软键盘处理，按 mode 连接 Ubuntu 或 Android 终端 |
 | `terminal/TermSessionService.java` | 前台服务：持有多个终端会话（各自独立的 PTY + proot 进程），页面关闭后会话仍存活，可重新 attach |
 | `terminal/RootfsInstallService.java` | 前台服务：首次释放 / 解包 rootfs，通过广播上报进度，切后台不被杀 |
-| `terminal/RootfsManager.java` | 从 `assets/ubuntu-rootfs.bin` 释放并解包 Ubuntu rootfs，写入最小配置，准备 proot 参数与 LD_PRELOAD 列表 |
+| `terminal/RootfsManager.java` | 从 `assets/ubuntu-rootfs.bin` 释放并解包 Ubuntu rootfs，写入最小配置，准备 proot 参数与 LD_PRELOAD 列表；支持用户自定义 proot 挂载指令（`{rootfs}` 占位，空串走自动探测）与彻底恢复时的重新释放 |
 | `terminal/TarGz.java` | 纯 Java 的 tar.gz 解包 / 打包（rootfs 与终端备份共用） |
 | `terminal/RootBridge.java` | `su -c` 拉起常驻 root shell，按序号标记切分输出并串行执行命令 |
-| `terminal/TermuxTerminalPlugin.java` | 终端页入口与备份 / 恢复的 Capacitor 桥 |
+| `terminal/TermuxTerminalPlugin.java` | 终端页入口、备份 / 恢复、proot 参数读写、保留修复与彻底恢复的 Capacitor 桥；打包 / 恢复过程上报进度 |
 
 ## 注意事项（踩过的坑）
 

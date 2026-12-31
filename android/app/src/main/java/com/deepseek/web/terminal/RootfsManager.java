@@ -10,6 +10,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Ubuntu base rootfs 管理：从 APK 内置包释放、解包、写入最小可用配置。
@@ -474,5 +476,106 @@ final class RootfsManager {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    // ---------------- proot 挂载指令（终端管理里可直接改原文） ----------------
+
+    private static final String PREFS_TERMINAL = "terminal-prefs";
+    private static final String KEY_PROOT_ARGS = "proot-args";
+
+    private static android.content.SharedPreferences prefs(Context ctx) {
+        return ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_TERMINAL, Context.MODE_PRIVATE);
+    }
+
+    /** 用户自己改过的 proot 挂载指令（{rootfs} 占位符形式）；空串表示走内置自动探测 */
+    static String getCustomProotArgs(Context ctx) {
+        String value = prefs(ctx).getString(KEY_PROOT_ARGS, "");
+        return value == null ? "" : value;
+    }
+
+    static void setCustomProotArgs(Context ctx, String value) {
+        prefs(ctx).edit().putString(KEY_PROOT_ARGS, value == null ? "" : value).apply();
+    }
+
+    /** 按 shell 习惯拆词：空白分隔，单双引号能包住带空格的参数，不做变量展开 */
+    static List<String> splitArgText(String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null) return out;
+        StringBuilder cur = new StringBuilder();
+        boolean quoted = false;
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                } else {
+                    cur.append(c);
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+                quoted = true;
+                continue;
+            }
+            if (Character.isWhitespace(c)) {
+                if (quoted || cur.length() > 0) {
+                    out.add(cur.toString());
+                    cur.setLength(0);
+                    quoted = false;
+                }
+                continue;
+            }
+            cur.append(c);
+        }
+        if (quoted || cur.length() > 0) out.add(cur.toString());
+        return out;
+    }
+
+    /**
+     * 把一行挂载指令展开成 proot 的参数表：
+     * {rootfs} / {cwd} 换成实际路径；开头的 proot 前缀（命令名）丢掉，可执行文件由调用方另外给。
+     */
+    static List<String> expandProotArgs(String text, File rootfs, String cwd) {
+        List<String> out = new ArrayList<>();
+        for (String token : splitArgText(text)) {
+            String value = token.replace("{rootfs}", rootfs.getAbsolutePath());
+            if (cwd != null) value = value.replace("{cwd}", cwd);
+            if (out.isEmpty()
+                    && (value.equals("proot") || value.equals("{proot}") || value.endsWith("/libproot.so"))) {
+                continue;
+            }
+            out.add(value);
+        }
+        return out;
+    }
+
+    /** 内置默认方案（探针的第一套）对应的挂载指令原文，设置页里「直接显示原文」就显示它 */
+    static String defaultProotArgsText(Context ctx) {
+        StringBuilder sb = new StringBuilder("proot --kill-on-exit --link2symlink -0 -r {rootfs}");
+        sb.append(" -b /dev -b /proc -b /sys -b /dev/urandom:/dev/random");
+        for (File lib : preloadLibs(ctx)) {
+            if (lib == null || !lib.isFile()) continue;
+            sb.append(" -b ").append(lib.getAbsolutePath()).append(":/usr/lib/").append(lib.getName());
+        }
+        if (new File("/storage").exists()) sb.append(" -b /storage");
+        if (new File("/storage/emulated/0").exists()) sb.append(" -b /storage/emulated/0:/sdcard");
+        if (new File("/storage/self").exists()) sb.append(" -b /storage/self");
+        if (new File("/mnt").exists()) sb.append(" -b /mnt");
+        if (new File("/dev/shm").exists()) sb.append(" -b /dev/shm");
+        return sb.toString();
+    }
+
+    /** 展示用：把 {rootfs} 换成本机真实路径，别的原样保留 */
+    static String prettyProotArgs(String text, File rootfs) {
+        return text.replace("{rootfs}", rootfs.getAbsolutePath());
+    }
+
+    /** 保存前把本机真实 rootfs 路径收回成 {rootfs}，换设备、换路径也能接着用 */
+    static String abstractProotArgs(String text, File rootfs) {
+        if (text == null) return "";
+        return text.replace(rootfs.getAbsolutePath(), "{rootfs}");
     }
 }

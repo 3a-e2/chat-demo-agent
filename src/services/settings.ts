@@ -21,6 +21,14 @@ export type AiTerminalEnv = TerminalEnv | 'both'
 
 export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'max']
 
+/** 单轮对话里 Agent 工具调用的默认上限与合法范围 */
+export const MAX_TOOL_CALLS_DEFAULT = 20
+export const MAX_TOOL_CALLS_MIN = 1
+export const MAX_TOOL_CALLS_MAX = 999
+
+/** proot 挂载指令模板的默认值：空串表示按设备自动探测（内置那几套参数） */
+export const PROOT_ARGS_DEFAULT = ''
+
 /** 传给服务端的思考预算；off 时不发 budget_tokens */
 export const thinkingBudget = (level: ThinkingLevel): number | null => THINKING_BUDGETS[level]
 
@@ -52,6 +60,10 @@ export type Settings = {
   aiTerminalEnv: AiTerminalEnv
   /** 启用 su：终端与 Agent 以 root 身份运行；默认关闭，需原生侧 root 通讯桥支撑 */
   suEnabled: boolean
+  /** 单轮对话内 Agent 工具调用的最大次数上限：整数，1–999，默认 20 */
+  maxToolCalls: number
+  /** proot 挂载指令原文（终端管理里直接编辑）；空串表示使用内置自动探测 */
+  prootArgs: string
   search: boolean
   siderCollapsed: boolean
 }
@@ -73,6 +85,8 @@ const KEYS = {
   agent: 'chat-demo:agent',
   aiTerminalEnv: 'chat-demo:ai-terminal-env',
   suEnabled: 'chat-demo:su-enabled',
+  maxToolCalls: 'chat-demo:max-tool-calls',
+  prootArgs: 'chat-demo:proot-args',
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
 } as const
@@ -145,6 +159,18 @@ const initialProviderMode = (): ProviderMode => {
   return baseUrl && key ? 'custom' : 'deepseek'
 }
 
+/** 工具调用上限：存坏了或越界都回落到默认值 */
+const initialMaxToolCalls = (): number => {
+  const saved = Number(read(KEYS.maxToolCalls))
+  if (!Number.isFinite(saved) || Math.floor(saved) !== saved) {
+    return MAX_TOOL_CALLS_DEFAULT
+  }
+  if (saved < MAX_TOOL_CALLS_MIN || saved > MAX_TOOL_CALLS_MAX) {
+    return MAX_TOOL_CALLS_DEFAULT
+  }
+  return saved
+}
+
 /** 老版本只存了布尔开关，升级后按 true→high 迁移 */
 const initialThinkingLevel = (): ThinkingLevel => {
   const saved = read(KEYS.thinkingLevel)
@@ -174,6 +200,8 @@ export const useSettings = create<Settings>(() => ({
     return saved === 'android' || saved === 'both' ? saved : 'ubuntu'
   })(),
   suEnabled: read(KEYS.suEnabled) === 'true',
+  maxToolCalls: initialMaxToolCalls(),
+  prootArgs: read(KEYS.prootArgs) ?? PROOT_ARGS_DEFAULT,
   search: read(KEYS.search) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
 }))
@@ -274,6 +302,23 @@ export const setAgent = (agent: boolean) => {
 export const setSuEnabled = (suEnabled: boolean) => {
   write(KEYS.suEnabled, String(suEnabled))
   useSettings.setState({ suEnabled })
+}
+
+/** 工具调用上限：非整数/越界直接夹到合法范围，别把脏值写进存储 */
+export const setMaxToolCalls = (value: number) => {
+  const rounded = Number.isFinite(value) ? Math.floor(value) : MAX_TOOL_CALLS_DEFAULT
+  const clamped = Math.min(MAX_TOOL_CALLS_MAX, Math.max(MAX_TOOL_CALLS_MIN, rounded))
+  write(KEYS.maxToolCalls, String(clamped))
+  useSettings.setState({ maxToolCalls: clamped })
+  return clamped
+}
+
+/** proot 挂载指令原文：全空白视为「跟随内置自动探测」，否则原样保存（保留换行与缩进） */
+export const setProotArgs = (prootArgs: string) => {
+  const next = prootArgs.trim() === '' ? PROOT_ARGS_DEFAULT : prootArgs
+  write(KEYS.prootArgs, next === PROOT_ARGS_DEFAULT ? null : next)
+  useSettings.setState({ prootArgs: next })
+  return next
 }
 
 export const setSearch = (search: boolean) => {

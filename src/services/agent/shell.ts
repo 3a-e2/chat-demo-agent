@@ -8,7 +8,7 @@ import type { ShellExecutor, ShellRequest, ShellResult, ShellExecutorOptions } f
 
 const DEFAULT_CWD = '/root/111/chat-demo'
 const DEFAULT_TIMEOUT = 30_000
-const MAX_OUTPUT = 12_000
+const MAX_OUTPUT = 8_000
 
 /** 原生侧约定：插件名 ShellExecutor，方法 execute(options) => { exitCode, stdout, stderr } */
 type NativeShellPlugin = {
@@ -34,8 +34,18 @@ const abortError = () => {
   return error
 }
 
-const clip = (text: string) =>
-  text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…（输出已截断）` : text
+/** 超长输出保留头尾：报错通常在最前面或最后几行，中间日志直接省略 */
+const clip = (text: string) => {
+  if (text.length <= MAX_OUTPUT) {
+    return text
+  }
+  const headLength = Math.floor(MAX_OUTPUT * 0.65)
+  const tailLength = Math.floor(MAX_OUTPUT * 0.3)
+  const head = text.slice(0, headLength)
+  const tail = text.slice(-tailLength)
+  const omitted = text.length - head.length - tail.length
+  return `${head}\n…（输出过多，中间省略 ${omitted} 字符）\n${tail}`
+}
 
 const delay = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {

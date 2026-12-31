@@ -694,3 +694,72 @@
 .switchOn .switchThumb {
   transform: translateX(16px);
 }
+
+/* 工具调用上限：一个数字输入 + 保存按钮 */
+.toolCallsRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.toolCallsRow .customInput {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* proot 挂载指令：等宽多行原文，长参数不折行 */
+.prootArgs {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 96px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre;
+  overflow-x: auto;
+  resize: vertical;
+  outline: none;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+  }
+
+  &::placeholder {
+    color: var(--dsw-alias-label-caption);
+  }
+}
+
+.prootArgsActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.prootArgsReset {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
+/* 环境恢复：两个按钮并排，窄屏会换行 */
+.recoverActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}

@@ -20,12 +20,13 @@ On first launch, fill in your API key in Settings: either the official DeepSeek 
 - Edit earlier replies: modify an existing assistant answer in the conversation; later requests use the edited content.
 - App keep-alive: a low-priority foreground notification stays resident while the app is open, independent of the terminal.
 - Prompt injection: text saved in Settings is appended to the system prompt of every request for all conversations and Agent runs.
-- Agent mode: the model can run shell commands, with both the official DeepSeek API and third-party / local endpoints, and dangerous commands are blocked.
-- Terminal management: an Ubuntu (proot) terminal and an Android native shell. AI command execution can target Ubuntu, Android, or a mix of both; the Ubuntu environment can be packed to a `tar.gz` in the Download folder and restored from a backup.
+- Agent mode: the model actually runs shell commands, with the official DeepSeek API and third-party / local endpoints alike; the maximum number of tool calls per turn is configurable from 1 to 999 (default 20), command output keeps only the first 32 KB and last 16 KB, dangerous commands are blocked, and commands are force-stopped on timeout.
+- Tool call panel: tool calls in the current turn are shown as a collapsible section with one summary line per call; expand to see the full command and output. Multiple calls run in parallel without blocking streaming text.
+- Terminal management: an Ubuntu (proot) terminal and an Android native shell. AI command execution can target Ubuntu, Android, or a mix of both; the raw proot mount arguments are editable (`{rootfs}` is substituted; leave empty to restore auto-detection); the Ubuntu environment can be packed to a `tar.gz` in the Download folder and restored from a backup; recovery offers Keep-repair (re-owns rootfs files to the app UID, requires root) and Full restore (deletes and re-extracts the built-in rootfs, with a second confirmation).
 
 ## Android app
 
-The Android build (`com.deepseek.web`, current version 2.3.2) wraps the web UI in a Capacitor shell and adds a terminal:
+The Android build (`com.deepseek.web`, current version 2.4.0) wraps the web UI in a Capacitor shell and adds a terminal:
 
 - Terminal rendering uses Termux `terminal-emulator` / `terminal-view`.
 - The Ubuntu rootfs is bundled in the APK and unpacked into app-private storage on first use; `apt` is available.
